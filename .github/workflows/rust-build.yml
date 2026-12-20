@@ -20,20 +20,22 @@ jobs:
         shell: bash
         run: |
           set +e
+          export CARGO_TERM_COLOR=never
           cargo test --release 2>&1 | tee /tmp/cargo-test.log
           result=${PIPESTATUS[0]}
           if [ "$result" -ne 0 ]; then
-            python3 - <<'PY'
-          from pathlib import Path
-          lines = Path('/tmp/cargo-test.log').read_text(errors='replace').splitlines()
-          selected = set()
-          for i, line in enumerate(lines):
-              if line.startswith(('error', 'warning:')):
-                  selected.update(range(max(0, i - 1), min(len(lines), i + 14)))
-          for i in sorted(selected):
-              text = lines[i].replace('%', '%25').replace('\r', '%0D').replace('\n', '%0A')
-              print(f'::error::{text}')
-          PY
+            {
+              grep -n -B2 -A10 -E 'error(\[[A-Z0-9]+\])?:|warning:' /tmp/cargo-test.log || true
+            } | head -n 100 | while IFS= read -r line; do
+              line=${line//'%'/'%25'}
+              echo "::error::$line"
+            done
+            if ! grep -q -E 'error(\[[A-Z0-9]+\])?:|warning:' /tmp/cargo-test.log; then
+              tail -n 80 /tmp/cargo-test.log | while IFS= read -r line; do
+                line=${line//'%'/'%25'}
+                echo "::error::$line"
+              done
+            fi
           fi
           exit "$result"
       - name: Build release
