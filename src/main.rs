@@ -24,9 +24,9 @@ const BANDS: [(&str, f32); 10] = [("31 Гц",31.),("62 Гц",62.),("125 Гц",12
 #[derive(Clone, Copy, PartialEq)] enum Preset { Flat, Bass, Cinema, Game, Crystal, Voice }
 #[derive(Clone, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
-struct OutputPro { enabled:bool, eq_enabled:bool, bands:[f32;10], noise_enabled:bool, noise_db:f32, compressor_enabled:bool, threshold_db:f32, ratio:f32, attack_ms:f32, release_ms:f32, limiter_enabled:bool, ceiling_db:f32, bass_enabled:bool, bass_db:f32, stereo_enabled:bool, stereo_percent:f32 }
-impl Default for OutputPro {fn default()->Self{Self{enabled:false,eq_enabled:false,bands:[0.;10],noise_enabled:false,noise_db:20.,compressor_enabled:false,threshold_db:-18.,ratio:3.,attack_ms:15.,release_ms:180.,limiter_enabled:true,ceiling_db:-1.,bass_enabled:false,bass_db:4.,stereo_enabled:false,stereo_percent:25.}}}
-impl OutputPro{fn sanitize(&mut self){for x in &mut self.bands{*x=x.clamp(-12.0,12.0);}self.noise_db=self.noise_db.clamp(5.0,35.0);self.threshold_db=self.threshold_db.clamp(-36.0,0.0);self.ratio=self.ratio.clamp(1.0,10.0);self.attack_ms=self.attack_ms.clamp(1.0,100.0);self.release_ms=self.release_ms.clamp(10.0,1000.0);self.ceiling_db=self.ceiling_db.clamp(-6.0,-0.1);self.bass_db=self.bass_db.clamp(0.0,12.0);self.stereo_percent=self.stereo_percent.clamp(0.0,100.0);}}
+struct OutputPro { enabled:bool, eq_enabled:bool, bands:[f32;10], noise_enabled:bool, noise_db:f32, compressor_enabled:bool, threshold_db:f32, ratio:f32, attack_ms:f32, release_ms:f32, limiter_enabled:bool, ceiling_db:f32, bass_enabled:bool, bass_db:f32, stereo_enabled:bool, stereo_percent:f32, crossfeed_enabled:bool, crossfeed_strength_pct:f32, crossfeed_range_pct:f32 }
+impl Default for OutputPro {fn default()->Self{Self{enabled:false,eq_enabled:false,bands:[0.;10],noise_enabled:false,noise_db:20.,compressor_enabled:false,threshold_db:-18.,ratio:3.,attack_ms:15.,release_ms:180.,limiter_enabled:true,ceiling_db:-1.,bass_enabled:false,bass_db:4.,stereo_enabled:false,stereo_percent:25.,crossfeed_enabled:false,crossfeed_strength_pct:20.,crossfeed_range_pct:50.}}}
+impl OutputPro{fn sanitize(&mut self){for x in &mut self.bands{*x=x.clamp(-12.0,12.0);}self.noise_db=self.noise_db.clamp(5.0,35.0);self.threshold_db=self.threshold_db.clamp(-36.0,0.0);self.ratio=self.ratio.clamp(1.0,10.0);self.attack_ms=self.attack_ms.clamp(1.0,100.0);self.release_ms=self.release_ms.clamp(10.0,1000.0);self.ceiling_db=self.ceiling_db.clamp(-6.0,-0.1);self.bass_db=self.bass_db.clamp(0.0,12.0);self.stereo_percent=self.stereo_percent.clamp(0.0,100.0);self.crossfeed_strength_pct=self.crossfeed_strength_pct.clamp(0.0,100.0);self.crossfeed_range_pct=self.crossfeed_range_pct.clamp(0.0,100.0);}}
 #[derive(Clone, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
 struct MicPro { enabled:bool, eq_enabled:bool, bands:[f32;10], noise_enabled:bool, noise_db:f32, gate_enabled:bool, gate_threshold_db:f32, gate_range_db:f32, gate_attack_ms:f32, gate_release_ms:f32, compressor_enabled:bool, threshold_db:f32, ratio:f32, attack_ms:f32, release_ms:f32, deesser_enabled:bool, deesser_intensity:f32, deesser_band_percent:f32, limiter_enabled:bool, ceiling_db:f32 }
@@ -74,6 +74,7 @@ impl App {
             if self.output_pro.compressor_enabled{f.push(compressor_filter(self.output_pro.threshold_db,self.output_pro.ratio,self.output_pro.attack_ms,self.output_pro.release_ms));}
             if self.output_pro.bass_enabled&&self.output_pro.bass_db>0.0{f.push(format!("bass=g={:.1}:f=90:w=0.6",self.output_pro.bass_db));}
             if self.output_pro.stereo_enabled&&self.output_pro.stereo_percent>0.0{f.push(format!("extrastereo=m={:.2}:c=0.8",1.0+self.output_pro.stereo_percent/100.0));}
+            if self.output_pro.crossfeed_enabled{f.push(crossfeed_filter(self.output_pro.crossfeed_strength_pct,self.output_pro.crossfeed_range_pct));}
             if self.output_pro.limiter_enabled{f.push(limiter_filter(self.output_pro.ceiling_db));}
             f.join(",")
         } else { self.simple_output_filters() }
@@ -214,6 +215,9 @@ impl App {
             ui.separator();
             ui.horizontal(|ui|{ui.checkbox(&mut self.output_pro.stereo_enabled,"Расширение стерео");if button(ui,"Сбросить ширину",MUTED){self.output_pro.stereo_enabled=false;self.output_pro.stereo_percent=25.;}});
             if self.output_pro.stereo_enabled{professional_slider(ui,"Ширина стерео",&mut self.output_pro.stereo_percent,0.0..=100.0,"%","Расширение может ухудшить моносовместимость; проверьте звучание на своих колонках.");}
+            ui.separator();
+            ui.horizontal(|ui|{ui.checkbox(&mut self.output_pro.crossfeed_enabled,"Crossfeed для наушников");if button(ui,"Сбросить crossfeed",MUTED){self.output_pro.crossfeed_enabled=false;self.output_pro.crossfeed_strength_pct=20.;self.output_pro.crossfeed_range_pct=50.;}});
+            if self.output_pro.crossfeed_enabled{professional_slider(ui,"Сила crossfeed",&mut self.output_pro.crossfeed_strength_pct,0.0..=100.0,"%","Слегка смешивает каналы для уменьшения утомления в наушниках. Для первого прослушивания используйте небольшое значение; на колонках оставьте выключенным.");professional_slider(ui,"Ширина сцены",&mut self.output_pro.crossfeed_range_pct,0.0..=100.0,"%","Настройка частотного диапазона перекрёстного сигнала. Не включайте одновременно расширение стерео при первой настройке.");}
         }else{ui.label(RichText::new("Профессиональные эффекты выключены; готовые пресеты и простой эквалайзер продолжают работать.").color(MUTED).size(11.));}
     });
     if self.output_pro!=before&&self.output_on{self.mark_output_dirty();}
@@ -377,6 +381,7 @@ fn ensure_null_sink(name:&str)->Result<(),String>{let known=Command::new("pactl"
 fn mic_filters(mode:MicMode,eq:&str,pro:Option<&MicPro>)->String{if let Some(p)=pro{let mut f=Vec::new();match mode{MicMode::Natural=>{},MicMode::Studio=>f.push("highpass=f=75,equalizer=f=180:width_type=o:width=1:g=2".into()),MicMode::Radio=>f.push("highpass=f=65,bass=g=5:f=110:w=0.7".into()),MicMode::Low=>f.push("asetrate=44100*0.82,aresample=44100,atempo=1.22".into()),MicMode::High=>f.push("asetrate=44100*1.2,aresample=44100,atempo=0.833".into()),MicMode::Robot=>f.push("afftfilt=real='hypot(re,im)':imag='0'".into()),MicMode::Echo=>f.push("aecho=0.8:0.88:60:0.35".into())}if p.noise_enabled{f.push(format!("afftdn=nf=-{:.1}",p.noise_db));}if p.gate_enabled{f.push(gate_filter(p.gate_threshold_db,p.gate_range_db,p.gate_attack_ms,p.gate_release_ms));}if p.eq_enabled{for(i,(_,hz))in BANDS.iter().enumerate(){let gain=p.bands[i];if gain.abs()>0.05{f.push(format!("equalizer=f={hz}:width_type=o:width=1:g={gain:.2}"));}}}if p.compressor_enabled{f.push(compressor_filter(p.threshold_db,p.ratio,p.attack_ms,p.release_ms));}if p.deesser_enabled{f.push(format!("deesser=i={:.2}:m=0.5:f={:.2}",p.deesser_intensity/100.0,p.deesser_band_percent/100.0));}if p.limiter_enabled{f.push(limiter_filter(p.ceiling_db));}f.join(",")}else{let base=match mode{MicMode::Natural=>String::new(),MicMode::Studio=>"afftdn=nf=-35,acompressor=threshold=0.20:ratio=2:attack=20:release=300,deesser=i=0.25:m=0.5:f=0.5,highpass=f=75,equalizer=f=180:width_type=o:width=1:g=2".to_string(),MicMode::Radio=>"highpass=f=65,bass=g=5:f=110:w=0.7,acompressor=threshold=0.12:ratio=3:attack=15:release=300,alimiter=limit=0.92:attack=5:release=250:level=disabled".into(),MicMode::Low=>"asetrate=44100*0.82,aresample=44100,atempo=1.22".into(),MicMode::High=>"asetrate=44100*1.2,aresample=44100,atempo=0.833".into(),MicMode::Robot=>"afftfilt=real='hypot(re,im)':imag='0'".into(),MicMode::Echo=>"aecho=0.8:0.88:60:0.35".into()};if eq.is_empty(){base}else if base.is_empty(){eq.to_string()}else{format!("{base},{eq}")}}}
 fn compressor_filter(threshold_db:f32,ratio:f32,attack_ms:f32,release_ms:f32)->String{let threshold=10.0_f32.powf(threshold_db/20.0);format!("acompressor=threshold={threshold:.5}:ratio={ratio:.2}:attack={attack_ms:.1}:release={release_ms:.1}")}
 fn gate_filter(threshold_db:f32,range_db:f32,attack_ms:f32,release_ms:f32)->String{let threshold=10.0_f32.powf(threshold_db/20.0);let range=10.0_f32.powf(range_db/20.0);format!("agate=threshold={threshold:.6}:range={range:.6}:attack={attack_ms:.1}:release={release_ms:.1}")}
+fn crossfeed_filter(strength_pct:f32,range_pct:f32)->String{format!("crossfeed=strength={:.2}:range={:.2}:slope=0.50:level_in=0.90:level_out=1.00",strength_pct/100.0,range_pct/100.0)}
 fn limiter_filter(ceiling_db:f32)->String{let ceiling=10.0_f32.powf(ceiling_db/20.0);format!("alimiter=limit={ceiling:.5}:attack=5:release=250:level=disabled")}
 
 fn system_recording_source(output_on:bool,default_sink:Option<&str>,selected_sink:Option<&str>)->Option<String>{if output_on{Some("nexorafx_output.monitor".into())}else{default_sink.or(selected_sink).map(|sink|format!("{sink}.monitor"))}}
@@ -490,6 +495,17 @@ mod tests {
         assert!(third.ends_with("Запись (3).wav"));
         assert_eq!(std::fs::read(&original).unwrap().as_slice(),b"keep");
         let _=std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn crossfeed_values_are_bounded_and_render_as_ffmpeg_percentages(){
+        let mut profile=OutputPro::default();
+        profile.crossfeed_strength_pct=120.0;profile.crossfeed_range_pct=-5.0;profile.sanitize();
+        assert_eq!(profile.crossfeed_strength_pct,100.0);assert_eq!(profile.crossfeed_range_pct,0.0);
+        assert_eq!(crossfeed_filter(20.0,50.0),"crossfeed=strength=0.20:range=0.50:slope=0.50:level_in=0.90:level_out=1.00");
+        let older:OutputPro=serde_json::from_str("{\"enabled\":true,\"eq_enabled\":true}").unwrap();
+        assert!(!older.crossfeed_enabled);
+        assert_eq!(older.crossfeed_strength_pct,20.0);
     }
 
     #[test]
