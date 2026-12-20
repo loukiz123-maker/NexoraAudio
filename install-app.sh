@@ -2,47 +2,52 @@
 set -euo pipefail
 cd "$(dirname "$(readlink -f "$0")")"
 
-command -v cargo >/dev/null || { printf '%s\n' 'Для установки нужен Rust и Cargo.' >&2; exit 1; }
+for tool in cargo ffmpeg ffprobe ffplay; do
+  if ! command -v "$tool" >/dev/null 2>&1; then
+    printf 'Не найден %s. Установите Rust/Cargo и пакет ffmpeg.\n' "$tool" >&2
+    exit 1
+  fi
+done
+
 cargo build --release
-source_dir="${HOME}/Nexora/Source/NexoraFX"
-if [[ -d .git && ! -d "$source_dir/.git" ]]; then
-  mkdir -p "$(dirname "$source_dir")"
-  git clone --no-hardlinks --local "$PWD" "$source_dir"
-  git -C "$source_dir" remote set-url origin https://github.com/loukiz123-maker/NexoraFX.git
-  git -C "$source_dir" fetch origin || true
-fi
-bin_dir="${HOME}/Nexora/Bin"
+bin_dir="${HOME}/.local/bin"
 app_dir="${HOME}/.local/share/applications"
 icon_dir="${HOME}/.local/share/icons/hicolor/scalable/apps"
 mkdir -p "$bin_dir" "$app_dir" "$icon_dir"
-staged_bin="$(mktemp "$bin_dir/.nexora-fx.XXXXXX")"
+staged_bin="$(mktemp "$bin_dir/.nexora-audio.XXXXXX")"
 trap 'rm -f -- "$staged_bin"' EXIT
-install -m755 target/release/nexora-fx "$staged_bin"
-mv -f -- "$staged_bin" "$bin_dir/nexora-fx"
+install -m755 target/release/nexora-audio "$staged_bin"
+mv -f -- "$staged_bin" "$bin_dir/nexora-audio"
 staged_bin=""
 trap - EXIT
-install -Dm644 assets/icon.svg "$icon_dir/nexora-fx.svg"
-cat > "$app_dir/nexora-fx.desktop" <<EOF
+install -Dm644 assets/icon.svg "$icon_dir/nexora-audio.svg"
+# Remove only the known NexoraFX launch artifacts; keep user recordings and source projects untouched.
+rm -f -- "${HOME}/Nexora/Bin/nexora-fx" "${HOME}/.local/bin/nexora-fx" \
+  "${HOME}/.local/share/applications/nexora-fx.desktop" \
+  "${HOME}/.local/share/icons/hicolor/scalable/apps/nexora-fx.svg"
+cat > "$app_dir/nexora-audio.desktop" <<EOF
 [Desktop Entry]
 Version=1.0
 Type=Application
-Name=NexoraFX
-Name[ru]=NexoraFX
-GenericName=Аудиостудия
-GenericName[ru]=Аудиостудия
-Comment=Аудиостудия реального времени
-Comment[ru]=Аудиостудия реального времени
-Exec="$bin_dir/nexora-fx"
-TryExec="$bin_dir/nexora-fx"
-Icon=nexora-fx
+Name=NexoraAudio
+Name[ru]=NexoraAudio
+GenericName=Audio Editor
+GenericName[ru]=Аудиоредактор
+Comment=Non-destructive editor for audio recordings
+Comment[ru]=Неразрушающий редактор готовых аудиозаписей
+Exec="$bin_dir/nexora-audio" %f
+TryExec="$bin_dir/nexora-audio"
+Icon=nexora-audio
 Terminal=false
 StartupNotify=true
-StartupWMClass=nexora-fx
+StartupWMClass=nexora-audio
 DBusActivatable=false
-Categories=AudioVideo;Audio;Mixer;
+Categories=AudioVideo;Audio;
+MimeType=audio/wav;audio/x-wav;audio/flac;audio/mpeg;audio/ogg;audio/opus;audio/mp4;audio/aac;audio/aiff;
 EOF
+
 if command -v desktop-file-validate >/dev/null 2>&1; then
-  desktop-file-validate "$app_dir/nexora-fx.desktop"
+  desktop-file-validate "$app_dir/nexora-audio.desktop"
 fi
 if command -v update-desktop-database >/dev/null 2>&1; then
   update-desktop-database "$app_dir"
@@ -52,4 +57,4 @@ if command -v kbuildsycoca6 >/dev/null 2>&1; then
 elif command -v kbuildsycoca5 >/dev/null 2>&1; then
   kbuildsycoca5 --noincremental || printf '%s\n' 'Предупреждение: KDE не обновила кэш меню автоматически.' >&2
 fi
-printf 'NexoraFX установлен: %s\n' "$bin_dir/nexora-fx"
+printf 'NexoraAudio установлен: %s/nexora-audio\n' "$bin_dir"

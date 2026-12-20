@@ -1,0 +1,18 @@
+[Desktop Entry]
+Version=1.0
+Type=Application
+Name=NexoraAudio
+Name[ru]=NexoraAudio
+GenericName=Audio Editor
+GenericName[ru]=Аудиоредактор
+Comment=Non-destructive editor for audio recordings
+Comment[ru]=Неразрушающий редактор готовых аудиозаписей
+Exec=nexora-audio %f
+TryExec=nexora-audio
+Icon=nexora-audio
+Terminal=false
+StartupNotify=true
+StartupWMClass=nexora-audio
+DBusActivatable=false
+Categories=AudioVideo;Audio;
+MimeType=audio/wav;audio/x-wav;audio/flac;audio/mpeg;audio/ogg;audio/opus;audio/mp4;audio/aac;audio/aiff;

@@ -1,16 +1,14 @@
 [package]
-name = "nexora-fx"
+name = "nexora-audio"
 version = "0.1.0"
 edition = "2021"
-description = "Реальный аудио-улучшатель и студия записи для PipeWire и PulseAudio"
+description = "Non-destructive audio editor for KDE Plasma and Linux"
 license = "GPL-3.0-or-later"
 
 [dependencies]
 eframe = { version = "0.31", default-features = false, features = ["default_fonts", "glow", "x11", "wayland"] }
-egui-phosphor = "0.9"
 rfd = "0.15"
 libc = "0.2"
-serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 
 [profile.release]
