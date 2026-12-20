@@ -631,7 +631,7 @@ impl AudioEditor {
         painter.rect_filled(rect, 12.0, BG);
         let inner = rect.shrink2(Vec2::new(12.0, 18.0));
         let center_y = inner.center().y;
-        painter.line_segment([Pos2::new(inner.left(), center_y), Pos2::new(inner.right(), center_y)], Stroke::new(1.0, Color32::from_rgb(49, 61, 78)));
+        painter.line_segment([Pos2::new(inner.left(), center_y), Pos2::new(inner.right(), center_y)], Stroke::new(1.0_f32, Color32::from_rgb(49, 61, 78)));
 
         let timeline_duration = self.total_duration();
         if timeline_duration > 0.0 && !self.waveform.is_empty() {
@@ -655,7 +655,7 @@ impl AudioEditor {
                 let x = inner.left() + pixel as f32;
                 painter.line_segment(
                     [Pos2::new(x, center_y - half), Pos2::new(x, center_y + half)],
-                    Stroke::new(1.0, TEAL),
+                    Stroke::new(1.0_f32, TEAL),
                 );
             }
             if let Some((a, b)) = self.valid_selection() {
@@ -668,7 +668,7 @@ impl AudioEditor {
                 );
             }
             let cursor_x = inner.left() + (self.playhead / timeline_duration).clamp(0.0, 1.0) as f32 * inner.width();
-            painter.line_segment([Pos2::new(cursor_x, inner.top()), Pos2::new(cursor_x, inner.bottom())], Stroke::new(2.0, Color32::WHITE));
+            painter.line_segment([Pos2::new(cursor_x, inner.top()), Pos2::new(cursor_x, inner.bottom())], Stroke::new(2.0_f32, Color32::WHITE));
             for step in 0..=4 {
                 let x = inner.left() + inner.width() * step as f32 / 4.0;
                 let time = timeline_duration * step as f64 / 4.0;
@@ -1017,7 +1017,7 @@ fn load_media(path: PathBuf, cancel: &AtomicBool) -> Result<MediaInfo, String> {
         let amplitude = if found {
             ((WAVE_HEIGHT as f32 * 0.5 - top as f32).max(bottom as f32 - WAVE_HEIGHT as f32 * 0.5)
                 / (WAVE_HEIGHT as f32 * 0.5)).clamp(0.0, 1.0)
-        } else { 0.0 };
+        } else { 0.0_f32 };
         waveform.push(WaveColumn { amplitude });
     }
     Ok(MediaInfo { path, duration, sample_rate, channels, waveform })
