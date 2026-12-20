@@ -1,8 +1,0 @@
-[Desktop Entry]
-Name=NexoraFX
-Comment=Аудиостудия реального времени
-Exec=nexora-fx
-Icon=nexora-fx
-Terminal=false
-Type=Application
-Categories=AudioVideo;Audio;Mixer;
