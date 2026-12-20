@@ -138,7 +138,8 @@ impl App {
         let ext=if ["wav","mp3","flac"].contains(&chosen.as_str()){chosen.as_str()}else{"wav"};
         let path=non_overwriting_path(&base.join(format!("Запись_{}.{}",chrono_free_timestamp(),ext)));
         if let Ok(mut history)=self.meter_history.lock(){history.clear();}
-        let input=if self.record_system{system_recording_source(self.output_on,if self.output_on{None}else{default_device_name("sink").as_deref()},self.sinks.get(self.sink_idx).map(|device|device.name.as_str()))}else{Some(self.source())};
+        let default_sink=if self.record_system&&!self.output_on{default_device_name("sink")}else{None};
+        let input=if self.record_system{system_recording_source(self.output_on,default_sink.as_deref(),self.sinks.get(self.sink_idx).map(|device|device.name.as_str()))}else{Some(self.source())};
         let Some(input)=input else{self.notify("Не удалось определить устройство для записи системного звука");return};
         let filters=if self.record_system{self.filters()}else{self.mic_filter_chain()};
         let filters=with_meter(&filters);
