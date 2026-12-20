@@ -295,4 +295,4 @@ fn setup_fonts(ctx:&egui::Context){let mut fonts=egui::FontDefinitions::default(
     egui_phosphor::add_to_fonts(&mut fonts,egui_phosphor::Variant::Regular);
     ctx.set_fonts(fonts);
 }
-fn main()->eframe::Result{let options=eframe::NativeOptions{viewport:egui::ViewportBuilder::default().with_inner_size([1180.,820.]).with_min_inner_size([900.,650.]),..Default::default()};eframe::run_native("NexoraFX — аудиостудия",options,Box::new(|cc|{setup_fonts(&cc.egui_ctx);cc.egui_ctx.set_visuals(egui::Visuals::dark());Ok(Box::new(App::default()))}))}
+fn main()->eframe::Result{let options=eframe::NativeOptions{viewport:egui::ViewportBuilder::default().with_app_id("nexora-fx").with_title("NexoraFX — аудиостудия").with_inner_size([1180.,820.]).with_min_inner_size([900.,650.]),..Default::default()};eframe::run_native("NexoraFX — аудиостудия",options,Box::new(|cc|{setup_fonts(&cc.egui_ctx);cc.egui_ctx.set_visuals(egui::Visuals::dark());Ok(Box::new(App::default()))}))}

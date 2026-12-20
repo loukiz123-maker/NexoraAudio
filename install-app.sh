@@ -19,12 +19,21 @@ install -Dm755 target/release/nexora-fx "$bin_dir/nexora-fx"
 install -Dm644 assets/icon.svg "$icon_dir/nexora-fx.svg"
 cat > "$app_dir/nexora-fx.desktop" <<EOF
 [Desktop Entry]
+Version=1.0
+Type=Application
 Name=NexoraFX
+Name[ru]=NexoraFX
+GenericName=Аудиостудия
+GenericName[ru]=Аудиостудия
 Comment=Аудиостудия реального времени
-Exec=$bin_dir/nexora-fx
+Comment[ru]=Аудиостудия реального времени
+Exec="$bin_dir/nexora-fx"
+TryExec="$bin_dir/nexora-fx"
 Icon=nexora-fx
 Terminal=false
-Type=Application
+StartupNotify=true
+StartupWMClass=nexora-fx
+DBusActivatable=false
 Categories=AudioVideo;Audio;Mixer;
 EOF
 printf 'NexoraFX установлен: %s\n' "$bin_dir/nexora-fx"
