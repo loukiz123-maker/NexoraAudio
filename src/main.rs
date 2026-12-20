@@ -110,7 +110,7 @@ impl App {
 impl Drop for App {fn drop(&mut self){if self.output_on{self.stop_output();}else{kill(&mut self.output_child);}self.stop_mic();self.stop_recording();}}
 impl eframe::App for App {
  fn update(&mut self,ctx:&egui::Context,_:&mut eframe::Frame){
-    self.cleanup_dead();if self.updating&&*self.update_finished.lock().unwrap_or_else(|e|e.into_inner()){self.updating=false;let e=self.update_error.lock().unwrap_or_else(|x|x.into_inner()).clone();self.notify(if e.is_empty(){"Обновление собрано и запущено".into()}else{format!("Ошибка обновления: {e}")});} if self.last_refresh.elapsed()>Duration::from_secs(15){self.last_refresh=Instant::now();self.check_update();} ctx.request_repaint_after(Duration::from_millis(90));
+    self.cleanup_dead();if self.updating&&*self.update_finished.lock().unwrap_or_else(|e|e.into_inner()){self.updating=false;let e=self.update_error.lock().unwrap_or_else(|x|x.into_inner()).clone();if e.is_empty(){self.notify("Обновление собрано; перезапускаю приложение");ctx.send_viewport_cmd(egui::ViewportCommand::Close);}else{self.notify(format!("Ошибка обновления: {e}"));}} if self.last_refresh.elapsed()>Duration::from_secs(15){self.last_refresh=Instant::now();self.check_update();} ctx.request_repaint_after(Duration::from_millis(90));
     egui::CentralPanel::default().frame(egui::Frame::new().fill(BG).inner_margin(egui::Margin::same(26))).show(ctx,|ui|{
         header(ui,self);
         ui.add_space(24.);
