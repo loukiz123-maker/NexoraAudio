@@ -21,10 +21,30 @@ mv -f -- "$staged_bin" "$bin_dir/nexora-audio"
 staged_bin=""
 trap - EXIT
 install -Dm644 assets/icon.svg "$icon_dir/nexora-audio.svg"
-# Remove only the known NexoraFX launch artifacts; keep user recordings and source projects untouched.
-rm -f -- "${HOME}/Nexora/Bin/nexora-fx" "${HOME}/.local/bin/nexora-fx" \
-  "${HOME}/.local/share/applications/nexora-fx.desktop" \
+# Offer optional removal of only the known NexoraFX launch artifacts. Never touch recordings, settings, or source trees.
+legacy_candidates=(
+  "${HOME}/Nexora/Bin/nexora-fx"
+  "${HOME}/.local/bin/nexora-fx"
+  "${HOME}/.local/share/applications/nexora-fx.desktop"
   "${HOME}/.local/share/icons/hicolor/scalable/apps/nexora-fx.svg"
+)
+legacy_found=()
+for legacy_path in "${legacy_candidates[@]}"; do
+  if [[ -e "$legacy_path" || -L "$legacy_path" ]]; then
+    legacy_found+=("$legacy_path")
+  fi
+done
+if ((${#legacy_found[@]})); then
+  printf '%s\n' 'Найдены старые файлы запуска NexoraFX:'
+  printf '  %s\n' "${legacy_found[@]}"
+  printf '%s' 'Удалить только перечисленные бинарник/ярлык/иконку? Записи, настройки и исходники не трогаются [y/N]: '
+  answer=''
+  if [[ -t 0 ]] && IFS= read -r answer && [[ "$answer" =~ ^([Yy]|[Дд])$ ]]; then
+    rm -f -- "${legacy_found[@]}"
+  else
+    printf '%s\n' 'Старые файлы оставлены.'
+  fi
+fi
 cat > "$app_dir/nexora-audio.desktop" <<EOF
 [Desktop Entry]
 Version=1.0
