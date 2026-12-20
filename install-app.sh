@@ -15,7 +15,12 @@ bin_dir="${HOME}/Nexora/Bin"
 app_dir="${HOME}/.local/share/applications"
 icon_dir="${HOME}/.local/share/icons/hicolor/scalable/apps"
 mkdir -p "$bin_dir" "$app_dir" "$icon_dir"
-install -Dm755 target/release/nexora-fx "$bin_dir/nexora-fx"
+staged_bin="$(mktemp "$bin_dir/.nexora-fx.XXXXXX")"
+trap 'rm -f -- "$staged_bin"' EXIT
+install -m755 target/release/nexora-fx "$staged_bin"
+mv -f -- "$staged_bin" "$bin_dir/nexora-fx"
+staged_bin=""
+trap - EXIT
 install -Dm644 assets/icon.svg "$icon_dir/nexora-fx.svg"
 cat > "$app_dir/nexora-fx.desktop" <<EOF
 [Desktop Entry]
