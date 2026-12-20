@@ -36,6 +36,9 @@ StartupWMClass=nexora-fx
 DBusActivatable=false
 Categories=AudioVideo;Audio;Mixer;
 EOF
+if command -v desktop-file-validate >/dev/null 2>&1; then
+  desktop-file-validate "$app_dir/nexora-fx.desktop"
+fi
 if command -v update-desktop-database >/dev/null 2>&1; then
   update-desktop-database "$app_dir"
 fi

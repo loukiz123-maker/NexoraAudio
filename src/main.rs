@@ -38,7 +38,7 @@ struct App {
     tab: Workspace, sinks: Vec<Device>, sources: Vec<Device>, sink_idx: usize, source_idx: usize,
     bands: [f32;10], preset: Preset, bass: f32, width: f32, limiter: f32, volume: f32, input_gain: f32,
     output_on: bool, mic_on: bool, mic_monitor: bool, mic_mode: MicMode, output_pro:OutputPro, mic_pro:MicPro, user_presets:Vec<UserPreset>, preset_name:String, selected_preset:Option<usize>, previous_source:Option<String>, output_dirty_since: Option<Instant>, volume_dirty_since: Option<Instant>, input_gain_dirty_since: Option<Instant>,
-    output_child: Option<Child>, mic_child: Option<Child>, monitor_child: Option<Child>, recorder: Option<Child>,
+    output_child: Option<Child>, output_router: Option<Child>, output_router_thread: Option<std::thread::JoinHandle<()>>, mic_child: Option<Child>, monitor_child: Option<Child>, recorder: Option<Child>,
     recorder_started: Option<Instant>, paused: bool, paused_since: Option<Instant>, paused_total: Duration, recorder_path: String, record_system: bool,
     imported: Option<PathBuf>, processed: Option<PathBuf>, last_recording: Option<PathBuf>, import_status: String, import_process: Option<Child>, import_target: Option<PathBuf>, import_busy: bool, toast: String, toast_until: Instant,
     update_ready: Arc<Mutex<bool>>, update_finished: Arc<Mutex<bool>>, update_checking: Arc<std::sync::atomic::AtomicBool>, update_cancel: Arc<std::sync::atomic::AtomicBool>, update_repo: Option<PathBuf>, updating: bool, update_error: Arc<Mutex<String>>, meter_level: Arc<Mutex<f32>>, meter_history: Arc<Mutex<Vec<f32>>>, last_refresh: Instant,
@@ -46,14 +46,22 @@ struct App {
 impl Default for App {
     fn default() -> Self {
         let (sinks,sources) = get_devices();
+        let default_sink=default_device_name("sink");
+        let default_source=default_device_name("source");
+        let (recovered_sink,recovered_source)=stale_route_targets(default_sink.as_deref(),&sinks,default_source.as_deref(),&sources);
+        if let Some(sink)=recovered_sink.as_deref(){let _=run_quiet("pactl", &["set-default-sink",sink]);move_sink_inputs(sink);}
+        if let Some(source)=recovered_source.as_deref(){let _=run_quiet("pactl", &["set-default-source",source]);}
+        let sink_idx=device_index(&sinks,None,default_sink.as_deref());
+        let source_idx=device_index(&sources,None,default_source.as_deref());
         let user_presets=load_user_presets();
-        Self { tab:Workspace::Output,sinks,sources,sink_idx:0,source_idx:0,bands:[0.;10],preset:Preset::Flat,bass:0.,width:0.,limiter:0.,volume:100.,input_gain:100.,output_on:false,mic_on:false,mic_monitor:false,mic_mode:MicMode::Natural,output_pro:OutputPro::default(),mic_pro:MicPro::default(),user_presets,preset_name:String::new(),selected_preset:None,previous_source:None,output_dirty_since:None,volume_dirty_since:None,input_gain_dirty_since:None,output_child:None,mic_child:None,monitor_child:None,recorder:None,recorder_started:None,paused:false,paused_since:None,paused_total:Duration::ZERO,recorder_path:String::new(),record_system:false,imported:None,processed:None,last_recording:None,import_status:String::new(),import_process:None,import_target:None,import_busy:false,toast:String::new(),toast_until:Instant::now(),update_ready:Arc::new(Mutex::new(false)),update_finished:Arc::new(Mutex::new(false)),update_checking:Arc::new(std::sync::atomic::AtomicBool::new(false)),update_cancel:Arc::new(std::sync::atomic::AtomicBool::new(false)),update_repo:find_update_repo(),updating:false,update_error:Arc::new(Mutex::new(String::new())),meter_level:Arc::new(Mutex::new(0.0)),meter_history:Arc::new(Mutex::new(Vec::new())),last_refresh:Instant::now()-Duration::from_secs(30) }
+        Self { tab:Workspace::Output,sinks,sources,sink_idx,source_idx,bands:[0.;10],preset:Preset::Flat,bass:0.,width:0.,limiter:0.,volume:100.,input_gain:100.,output_on:false,mic_on:false,mic_monitor:false,mic_mode:MicMode::Natural,output_pro:OutputPro::default(),mic_pro:MicPro::default(),user_presets,preset_name:String::new(),selected_preset:None,previous_source:None,output_dirty_since:None,volume_dirty_since:None,input_gain_dirty_since:None,output_child:None,output_router:None,output_router_thread:None,mic_child:None,monitor_child:None,recorder:None,recorder_started:None,paused:false,paused_since:None,paused_total:Duration::ZERO,recorder_path:String::new(),record_system:false,imported:None,processed:None,last_recording:None,import_status:String::new(),import_process:None,import_target:None,import_busy:false,toast:String::new(),toast_until:Instant::now(),update_ready:Arc::new(Mutex::new(false)),update_finished:Arc::new(Mutex::new(false)),update_checking:Arc::new(std::sync::atomic::AtomicBool::new(false)),update_cancel:Arc::new(std::sync::atomic::AtomicBool::new(false)),update_repo:find_update_repo(),updating:false,update_error:Arc::new(Mutex::new(String::new())),meter_level:Arc::new(Mutex::new(0.0)),meter_history:Arc::new(Mutex::new(Vec::new())),last_refresh:Instant::now()-Duration::from_secs(30) }
     }
 }
 impl App {
     fn notify(&mut self, text: impl Into<String>) { self.toast=text.into(); self.toast_until=Instant::now()+Duration::from_secs(4); }
     fn sink(&self)->String { self.sinks.get(self.sink_idx).map(|d|d.name.clone()).unwrap_or_else(||"@DEFAULT_SINK@".into()) }
     fn source(&self)->String { self.sources.get(self.source_idx).map(|d|d.name.clone()).unwrap_or_else(||"@DEFAULT_SOURCE@".into()) }
+    fn refresh_devices(&mut self){let old_sink=self.sink();let old_source=self.source();let default_sink=default_device_name("sink");let default_source=default_device_name("source");let (sinks,sources)=get_devices();let sink_missing=!sinks.iter().any(|d|d.name==old_sink);let source_missing=!sources.iter().any(|d|d.name==old_source);self.sink_idx=device_index(&sinks,Some(old_sink.as_str()),default_sink.as_deref());self.source_idx=device_index(&sources,Some(old_source.as_str()),default_source.as_deref());self.sinks=sinks;self.sources=sources;if sink_missing&&self.output_on{self.output_on=false;self.stop_output();}if source_missing&&self.mic_on{self.stop_mic();}if sink_missing||source_missing{self.notify("Список устройств обновлён; отключённое устройство остановлено");}else{self.notify("Список аудиоустройств обновлён");}}
     fn filters(&self)->String {
         if self.output_pro.enabled {
             let mut f=Vec::new();
@@ -71,14 +79,41 @@ impl App {
         match p { Preset::Bass=>{self.bands=[5.,4.,3.,1.,0.,0.,0.,0.,0.,0.];self.bass=0.75;},Preset::Cinema=>{self.bands=[1.,1.,0.,-1.,-1.,0.,1.,2.,2.,1.];self.width=0.85;self.limiter=0.22;},Preset::Game=>{self.bands=[-2.,-1.,0.,1.,2.,3.,4.,4.,2.,0.];self.width=0.25;self.limiter=0.3;},Preset::Crystal=>{self.bands=[1.,1.,0.,0.,-1.,0.,1.,2.,3.,2.];self.width=0.25;},Preset::Voice=>{self.bands=[-2.,-1.,0.,1.,2.,3.,3.,2.,0.,-1.];self.bass=0.1;},Preset::Flat=>{self.limiter=0.;} }
         if self.output_on { self.output_dirty_since=Some(Instant::now()); }
     }
-    fn cleanup_dead(&mut self){if let Some(ok)=reap(&mut self.output_child){if self.output_on{self.output_on=false;self.stop_output();}if !ok{self.notify("Поток вывода FFmpeg завершился с ошибкой");}}if let Some(ok)=reap(&mut self.mic_child){self.stop_mic();if !ok{self.notify("Поток микрофона FFmpeg завершился с ошибкой");}}if let Some(ok)=reap(&mut self.monitor_child){self.mic_monitor=false;if !ok{self.notify("Мониторинг микрофона остановлен");}}if let Some(ok)=reap(&mut self.recorder){self.recorder_started=None;self.paused=false;self.paused_since=None;self.paused_total=Duration::ZERO;if ok{self.notify("Запись завершена и сохранена");}else{self.notify("Запись остановилась с ошибкой FFmpeg");}}}
+    fn cleanup_dead(&mut self){
+        if let Some(ok)=reap(&mut self.output_child){if self.output_on{self.output_on=false;self.stop_output();}if !ok{self.notify("Поток вывода FFmpeg завершился с ошибкой");}}
+        if let Some(ok)=reap(&mut self.mic_child){self.stop_mic();if !ok{self.notify("Поток микрофона FFmpeg завершился с ошибкой");}}
+        if let Some(ok)=reap(&mut self.monitor_child){self.mic_monitor=false;if !ok{self.notify("Мониторинг микрофона остановлен");}}
+        if let Some(ok)=reap(&mut self.recorder){self.recorder_started=None;self.paused=false;self.paused_since=None;self.paused_total=Duration::ZERO;if ok{self.notify("Запись завершена и сохранена");}else{self.notify("Запись остановилась с ошибкой FFmpeg");}}
+        if reap(&mut self.output_router).is_some(){if let Some(thread)=self.output_router_thread.take(){let _=thread.join();}if self.output_on{self.output_on=false;self.stop_output();self.notify("Маршрутизация остановлена; устройство вывода не переключено");}}
+    }
     fn mark_output_dirty(&mut self){self.output_dirty_since=Some(Instant::now());}
-    fn restart_output(&mut self){kill(&mut self.output_child);if self.output_on{if let Err(e)=self.launch_output_bridge(){self.output_on=false;self.stop_output();self.notify(format!("Не удалось обновить цепочку: {e}"));}}}
-    fn start_output(&mut self)->Result<(),String>{ensure_null_sink("nexorafx_output")?;run("pactl", &["set-default-sink","nexorafx_output"])?;move_sink_inputs("nexorafx_output");self.launch_output_bridge()?;self.output_dirty_since=None;Ok(())}
-    fn launch_output_bridge(&mut self)->Result<(),String>{let input="nexorafx_output.monitor";let out=self.sink();let filters=with_meter(&self.filters());let args=["-hide_banner","-loglevel","info","-nostats","-threads","1","-filter_threads","1","-f","pulse","-i",input,"-af",filters.as_str(),"-f","pulse",out.as_str()];self.output_child=Some(spawn_meter("ffmpeg",&args,self.meter_level.clone(),self.meter_history.clone(),false)?);Ok(())}
-    fn stop_output(&mut self){kill(&mut self.output_child);self.output_dirty_since=None;let sink=self.sink();let _=run("pactl", &["set-default-sink",sink.as_str()]);move_sink_inputs(&sink);if let Ok(mut v)=self.meter_level.lock(){*v=0.0;}}
+    fn restart_output(&mut self){self.stop_output_router();kill(&mut self.output_child);if self.output_on{let result=self.launch_output_bridge().and_then(|_|self.start_output_router()).and_then(|_|move_user_sink_inputs("nexorafx_output",self.output_child.as_ref().map(Child::id)));if let Err(e)=result{self.output_on=false;self.stop_output();self.notify(format!("Не удалось обновить цепочку: {e}"));}}}
+    fn start_output(&mut self)->Result<(),String>{ensure_null_sink("nexorafx_output")?;self.launch_output_bridge()?;if let Err(error)=self.start_output_router(){kill(&mut self.output_child);return Err(error)}move_user_sink_inputs("nexorafx_output",self.output_child.as_ref().map(Child::id))?;self.output_dirty_since=None;Ok(())}
+    fn launch_output_bridge(&mut self)->Result<(),String>{let input="nexorafx_output.monitor";let out=self.sink();let filters=with_meter(&self.filters());let args=["-hide_banner","-loglevel","info","-nostats","-threads","1","-filter_threads","1","-f","pulse","-i",input,"-af",filters.as_str(),"-name","NexoraFX","-stream_name","NexoraFX обработка","-f","pulse",out.as_str()];self.output_child=Some(spawn_meter("ffmpeg",&args,self.meter_level.clone(),self.meter_history.clone(),false)?);Ok(())}
+    fn start_output_router(&mut self)->Result<(),String>{
+        let target="nexorafx_output";
+        let excluded_pid=self.output_child.as_ref().map(Child::id).ok_or_else(||"Не запущен аудиомост NexoraFX".to_string())?;
+        let mut child=Command::new("pactl").arg("subscribe").stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().map_err(|e|format!("pactl subscribe: {e}"))?;
+        let Some(stdout)=child.stdout.take()else{let _=child.kill();let _=child.wait();return Err("Не удалось открыть уведомления аудиосервера".into())};
+        let thread=std::thread::Builder::new().name("nexorafx-pactl-router".into()).spawn(move||{
+            use std::io::BufRead;
+            for line in std::io::BufReader::new(stdout).lines().map_while(Result::ok){
+                let Some(id)=parse_new_sink_input_event(&line)else{continue};
+                let Some((sink_id,pid))=sink_input_route(id)else{continue};
+                let Ok(internal_sinks)=internal_sink_indices()else{continue};
+                if internal_sinks.contains(&sink_id)||pid==Some(excluded_pid){continue}
+                let _=run_quiet("pactl", &["move-sink-input",&id.to_string(),target]);
+            }
+        });
+        let thread=match thread{Ok(thread)=>thread,Err(error)=>{let _=child.kill();let _=child.wait();return Err(format!("Не удалось запустить обработчик аудиомаршрутизации: {error}"));}};
+        self.output_router=Some(child);
+        self.output_router_thread=Some(thread);
+        Ok(())
+    }
+    fn stop_output_router(&mut self){kill(&mut self.output_router);if let Some(thread)=self.output_router_thread.take(){let _=thread.join();}}
+    fn stop_output(&mut self){self.stop_output_router();kill(&mut self.output_child);self.output_dirty_since=None;let sink=self.sink();move_sink_inputs_from("nexorafx_output",&sink);if let Ok(mut v)=self.meter_level.lock(){*v=0.0;}}
     fn apply_pending_controls(&mut self){let debounce=Duration::from_millis(180);if self.output_on&&self.output_dirty_since.map(|t|t.elapsed()>=debounce).unwrap_or(false){self.output_dirty_since=None;self.restart_output();}if self.volume_dirty_since.map(|t|t.elapsed()>=debounce).unwrap_or(false){self.volume_dirty_since=None;let _=run("pactl", &["set-sink-volume",self.sink().as_str(),&format!("{:.0}%",self.volume)]);}if self.input_gain_dirty_since.map(|t|t.elapsed()>=debounce).unwrap_or(false){self.input_gain_dirty_since=None;let _=run("pactl", &["set-source-volume",self.source().as_str(),&format!("{:.0}%",self.input_gain)]);}}
-    fn mic_filter_chain(&self)->String{if self.mic_pro.enabled{mic_filters(self.mic_mode,"",Some(&self.mic_pro))}else{mic_filters(self.mic_mode,&self.simple_output_filters(),None)}}
+    fn mic_filter_chain(&self)->String{if self.mic_pro.enabled{mic_filters(self.mic_mode,"",Some(&self.mic_pro))}else{mic_filters(self.mic_mode,"",None)}}
     fn start_mic(&mut self)->Result<(),String>{
         ensure_null_sink("nexorafx_mic")?;
         let source=self.source(); let filters=with_meter(&self.mic_filter_chain());
@@ -101,25 +136,26 @@ impl App {
         if let Err(e)=std::fs::create_dir_all(&base){self.notify(format!("Не удалось создать папку записи: {e}"));return;}
         let chosen=if self.recorder_path.trim().is_empty(){"wav".to_string()}else{self.recorder_path.trim().trim_start_matches('.').to_lowercase()};
         let ext=if ["wav","mp3","flac"].contains(&chosen.as_str()){chosen.as_str()}else{"wav"};
-        let path=base.join(format!("Запись_{}.{}",chrono_free_timestamp(),ext));
-        self.last_recording=Some(path.clone());if let Ok(mut history)=self.meter_history.lock(){history.clear();}
-        let input=if self.record_system {"@DEFAULT_SINK@.monitor".to_string()} else {self.source()};
+        let path=non_overwriting_path(&base.join(format!("Запись_{}.{}",chrono_free_timestamp(),ext)));
+        if let Ok(mut history)=self.meter_history.lock(){history.clear();}
+        let input=if self.record_system{system_recording_source(self.output_on,if self.output_on{None}else{default_device_name("sink").as_deref()},self.sinks.get(self.sink_idx).map(|device|device.name.as_str()))}else{Some(self.source())};
+        let Some(input)=input else{self.notify("Не удалось определить устройство для записи системного звука");return};
         let filters=if self.record_system{self.filters()}else{self.mic_filter_chain()};
         let filters=with_meter(&filters);
-        let mut args=vec!["-y","-hide_banner","-loglevel","info","-threads","1","-filter_threads","1","-f","pulse","-i",input.as_str(),"-af",filters.as_str()];
+        let mut args=vec!["-n","-hide_banner","-loglevel","info","-threads","1","-filter_threads","1","-f","pulse","-i",input.as_str(),"-af",filters.as_str()];
         match ext {"mp3"=>args.extend(["-codec:a","libmp3lame","-q:a","2"]),"flac"=>args.extend(["-codec:a","flac"]),_=>args.extend(["-codec:a","pcm_s16le"]) }
         args.push(path.to_str().unwrap_or("recording.wav"));
-        match spawn_meter("ffmpeg",&args,self.meter_level.clone(),self.meter_history.clone(),true){Ok(c)=>{self.recorder=Some(c);self.recorder_started=Some(Instant::now());self.paused=false;self.paused_since=None;self.paused_total=Duration::ZERO;self.notify("Запись началась");},Err(e)=>self.notify(format!("Не удалось начать запись: {e}"))}
+        match spawn_meter("ffmpeg",&args,self.meter_level.clone(),self.meter_history.clone(),true){Ok(c)=>{self.last_recording=Some(path.clone());self.recorder=Some(c);self.recorder_started=Some(Instant::now());self.paused=false;self.paused_since=None;self.paused_total=Duration::ZERO;self.notify("Запись началась");},Err(e)=>self.notify(format!("Не удалось начать запись: {e}"))}
     }
     fn pause_recording(&mut self){if let Some(c)=self.recorder.as_mut(){unsafe{libc::kill(c.id() as i32,if self.paused{libc::SIGCONT}else{libc::SIGSTOP});}if self.paused{if let Some(since)=self.paused_since.take(){self.paused_total+=since.elapsed();}}else{self.paused_since=Some(Instant::now());}self.paused=!self.paused;}}
-    fn stop_recording(&mut self){if self.paused{if let Some(c)=self.recorder.as_mut(){unsafe{libc::kill(c.id() as i32,libc::SIGCONT);}}}kill(&mut self.recorder);self.recorder_started=None;self.paused=false;self.paused_since=None;self.paused_total=Duration::ZERO;self.notify("Запись сохранена в Nexora/Media/Audio");}
+    fn stop_recording(&mut self){if self.paused{if let Some(c)=self.recorder.as_mut(){unsafe{libc::kill(c.id() as i32,libc::SIGCONT);}}}let saved=finish_recording(&mut self.recorder);self.recorder_started=None;self.paused=false;self.paused_since=None;self.paused_total=Duration::ZERO;if saved{self.notify("Запись сохранена в Nexora/Media/Audio");}else{self.notify("Не удалось корректно завершить запись; файл может быть неполным");}}
     fn process_import(&mut self,kind:&str){
         if self.import_busy{return}if self.recorder.is_some(){self.notify("Остановите запись перед обработкой файла");return}
         let Some(path)=self.imported.clone().or_else(||self.last_recording.clone()) else{self.notify("Сначала выберите файл или сделайте запись");return};
         let mut filters=match kind {"тишина"=>"silenceremove=start_periods=1:start_threshold=-45dB:start_silence=0.15:stop_periods=-1:stop_threshold=-45dB:stop_silence=0.25".to_string(),"бас"=>"bass=g=8:f=90:w=0.6,alimiter=limit=0.92:attack=5:release=250:level=disabled".to_string(),_=>"afftdn=nf=-25,acompressor=threshold=0.12:ratio=3:attack=15:release=300,alimiter=limit=0.92:attack=5:release=250:level=disabled".to_string()};
         if kind=="вокал" && !self.filters().is_empty(){filters=format!("{},{}",self.filters(),filters);}
-        let target=path.with_file_name(format!("{}_Nexora.wav",path.file_stem().unwrap_or_default().to_string_lossy()));
-        let mut command=Command::new("ffmpeg");command.args(["-y","-hide_banner","-loglevel","error","-threads","1","-filter_threads","1","-i"]).arg(&path).args(["-af",filters.as_str(),"-c:a","pcm_s16le"]).arg(&target).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
+        let target=non_overwriting_path(&path.with_file_name(format!("{}_Nexora.wav",path.file_stem().unwrap_or_default().to_string_lossy())));
+        let mut command=Command::new("ffmpeg");command.args(["-n","-hide_banner","-loglevel","error","-threads","1","-filter_threads","1","-i"]).arg(&path).args(["-af",filters.as_str(),"-c:a","pcm_s16le"]).arg(&target).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
         match command.spawn(){Ok(child)=>{self.import_process=Some(child);self.import_target=Some(target);self.import_busy=true;self.import_status="Идёт обработка файла…".into();},Err(e)=>{self.import_status=format!("Не удалось запустить ffmpeg: {e}");self.notify("Ошибка запуска обработки");}}
     }
     fn poll_import(&mut self){
@@ -129,7 +165,7 @@ impl App {
     fn check_update(&mut self){use std::sync::atomic::Ordering;let Some(root)=self.update_repo.clone() else{return};if self.update_checking.swap(true,Ordering::AcqRel){return}let ready=self.update_ready.clone();let checking=self.update_checking.clone();let cancel=self.update_cancel.clone();std::thread::spawn(move||{let fetched=git_fetch_bounded(&root,&cancel).is_ok();let ahead=if !fetched||cancel.load(Ordering::Acquire){false}else{Command::new("git").args(["rev-list","--count","HEAD..@{u}"]).current_dir(&root).output().ok().filter(|o|o.status.success()).map(|o|String::from_utf8_lossy(&o.stdout).trim().parse::<u32>().unwrap_or(0)>0).unwrap_or(false)};if let Ok(mut r)=ready.lock(){*r=ahead;}checking.store(false,Ordering::Release);});}
     fn do_update(&mut self){let Some(root)=self.update_repo.clone() else{self.notify("Не найден исходный каталог для обновления");return};self.updating=true;if let Ok(mut done)=self.update_finished.lock(){*done=false;}if let Ok(mut message)=self.update_error.lock(){message.clear();}let err=self.update_error.clone();let finished=self.update_finished.clone();let cancel=self.update_cancel.clone();std::thread::spawn(move||{let result=(||->Result<(),String>{run_at(&root,"git", &["pull","--ff-only"],&cancel)?;run_at(&root,"cargo", &["build","--release"],&cancel)?;if cancel.load(std::sync::atomic::Ordering::Acquire){return Err("Обновление отменено".into());}let bin=root.join("target/release/nexora-fx");let dest=PathBuf::from(std::env::var("HOME").unwrap_or_else(|_|".".into())).join("Nexora/Bin/nexora-fx");std::fs::create_dir_all(dest.parent().unwrap()).map_err(|e|e.to_string())?;std::fs::copy(bin,&dest).map_err(|e|e.to_string())?;Command::new(&dest).spawn().map_err(|e|e.to_string())?;Ok(())})();if let Err(e)=result{if let Ok(mut x)=err.lock(){*x=e;}}if let Ok(mut done)=finished.lock(){*done=true;}});}
 }
-impl Drop for App {fn drop(&mut self){self.update_cancel.store(true,std::sync::atomic::Ordering::Release);if self.output_on{self.stop_output();}else{kill(&mut self.output_child);}self.stop_mic();self.stop_recording();kill(&mut self.import_process);}}
+impl Drop for App {fn drop(&mut self){self.update_cancel.store(true,std::sync::atomic::Ordering::Release);if self.output_on{self.stop_output();}else{self.stop_output_router();kill(&mut self.output_child);}self.stop_mic();self.stop_recording();kill(&mut self.import_process);}}
 impl eframe::App for App {
  fn update(&mut self,ctx:&egui::Context,_:&mut eframe::Frame){
     self.cleanup_dead();self.apply_pending_controls();self.poll_import();if self.updating&&*self.update_finished.lock().unwrap_or_else(|e|e.into_inner()){self.updating=false;let e=self.update_error.lock().unwrap_or_else(|x|x.into_inner()).clone();if e.is_empty(){self.notify("Обновление собрано; перезапускаю приложение");ctx.send_viewport_cmd(egui::ViewportCommand::Close);}else{self.notify(format!("Ошибка обновления: {e}"));}} if self.last_refresh.elapsed()>Duration::from_secs(1800){self.last_refresh=Instant::now();self.check_update();} let live=self.output_on||self.mic_on||self.recorder.is_some()||self.import_busy||self.updating;ctx.request_repaint_after(if live{Duration::from_millis(90)}else{Duration::from_secs(3)});
@@ -215,14 +251,14 @@ impl App {
         ui.label(RichText::new(format!("Сохранено: {} из 20",self.user_presets.len())).color(MUTED).size(10.));
     });
  }
- fn save_user_preset(&mut self){let name=self.preset_name.trim().to_string();if name.is_empty()||name.chars().count()>40{self.notify("Введите название до 40 символов");return}let item=UserPreset{name:name.clone(),output:self.output_pro.clone(),microphone:self.mic_pro.clone(),output_volume:self.volume,microphone_gain:self.input_gain};let existing=self.user_presets.iter().position(|p|p.name.eq_ignore_ascii_case(&name));if let Some(i)=existing{self.user_presets[i]=item;self.selected_preset=Some(i);}else if self.user_presets.len()<20{self.user_presets.push(item);self.selected_preset=Some(self.user_presets.len()-1);}else{self.notify("Достигнут лимит: 20 пользовательских пресетов");return}match save_user_presets(&self.user_presets){Ok(())=>self.notify("Пользовательский пресет сохранён"),Err(e)=>self.notify(format!("Не удалось сохранить пресет: {e}")),}
+ fn save_user_preset(&mut self){let name=self.preset_name.trim().to_string();if name.is_empty()||name.chars().count()>40{self.notify("Введите название до 40 символов");return}let item=UserPreset{name:name.clone(),output:self.output_pro.clone(),microphone:self.mic_pro.clone(),output_volume:self.volume,microphone_gain:self.input_gain};let mut updated=self.user_presets.clone();let selected=if let Some(i)=updated.iter().position(|p|p.name.eq_ignore_ascii_case(&name)){updated[i]=item;i}else if updated.len()<20{updated.push(item);updated.len()-1}else{self.notify("Достигнут лимит: 20 пользовательских пресетов");return};match save_user_presets(&updated){Ok(())=>{self.user_presets=updated;self.selected_preset=Some(selected);self.notify("Пользовательский пресет сохранён");},Err(e)=>self.notify(format!("Не удалось сохранить пресет: {e}")),}
  }
  fn apply_user_preset(&mut self,index:usize){let Some(profile)=self.user_presets.get(index).cloned() else{return};let mic_was_on=self.mic_on;self.output_pro=profile.output;self.output_pro.sanitize();self.mic_pro=profile.microphone;self.mic_pro.sanitize();self.volume=profile.output_volume.clamp(0.0,150.0);self.input_gain=profile.microphone_gain.clamp(0.0,150.0);self.volume_dirty_since=Some(Instant::now());self.input_gain_dirty_since=Some(Instant::now());if self.output_on{self.mark_output_dirty();}if mic_was_on{self.stop_mic();self.toggle_mic();}self.notify(format!("Загружен пресет: {}",profile.name));}
- fn delete_user_preset(&mut self){let Some(i)=self.selected_preset else{return};if i>=self.user_presets.len(){self.selected_preset=None;return}self.user_presets.remove(i);self.selected_preset=None;match save_user_presets(&self.user_presets){Ok(())=>self.notify("Пресет удалён"),Err(e)=>self.notify(format!("Не удалось сохранить список пресетов: {e}")),}}
+ fn delete_user_preset(&mut self){let Some(i)=self.selected_preset else{return};if i>=self.user_presets.len(){self.selected_preset=None;return}let mut updated=self.user_presets.clone();updated.remove(i);match save_user_presets(&updated){Ok(())=>{self.user_presets=updated;self.selected_preset=None;self.notify("Пресет удалён");},Err(e)=>self.notify(format!("Не удалось сохранить список пресетов: {e}")),}}
  fn output_ui(&mut self,ui:&mut egui::Ui){
     ui.horizontal(|ui|{
         ui.allocate_ui_with_layout(Vec2::new(ui.available_width()*0.58,ui.available_height()),egui::Layout::top_down(egui::Align::Min),|ui|{
-            section(ui,"УСТРОЙСТВО ВЫВОДА");if device_combo(ui,"Устройство воспроизведения",&self.sinks,&mut self.sink_idx){self.volume_dirty_since=Some(Instant::now());if self.output_on{self.mark_output_dirty();}}
+            section(ui,"УСТРОЙСТВО ВЫВОДА");if button(ui,"Обновить устройства",MUTED){self.refresh_devices();}if device_combo(ui,"Устройство воспроизведения",&self.sinks,&mut self.sink_idx){self.volume_dirty_since=Some(Instant::now());if self.output_on{self.mark_output_dirty();}}
             if !self.output_pro.enabled{ui.add_space(12.);let old_volume=self.volume;slider_card(ui,"Основная громкость",&mut self.volume,0.0..=150.0," %");if (old_volume-self.volume).abs()>0.1{self.volume_dirty_since=Some(Instant::now());}if self.volume>100.0{ui.label(RichText::new("Внимание: громкость выше 100% может перегрузить выход и повредить слух.").color(ORANGE).size(11.));}}
             ui.add_space(12.);section(ui,"ПРОФИЛЬ ЗВУКА");
             for (p,title,sub) in [(Preset::Bass,"Мощный бас","Насыщенный низ"),(Preset::Cinema,"Кинотеатр 3D","Широкая сцена"),(Preset::Game,"Игровой режим","Чётче слышны шаги"),(Preset::Crystal,"Кристальная музыка","Детальный Hi-Fi"),(Preset::Voice,"Чёткий голос","Речь и подкасты")] {if preset_button(ui,self.preset,p,title,sub){self.preset(p);}}
@@ -230,14 +266,14 @@ impl App {
             self.professional_output_ui(ui);self.user_presets_ui(ui);
         });
         ui.add_space(14.);
-        ui.vertical(|ui|{ui.set_min_width(260.);section(ui,"ОБРАБОТКА ВЫХОДА");card(ui,|ui|{ui.label(RichText::new("Маршрутизация через NexoraFX").color(TEXT).strong());ui.add_space(5.);ui.label(RichText::new("Приложения выводят звук в виртуальный выход NexoraFX, а фильтры передают его на выбранное устройство.").color(MUTED).size(12.));ui.add_space(12.);let label=if self.output_on{"Обработка включена"}else{"Включить обработку"};if big_button(ui,label,self.output_on){self.output_on=!self.output_on;if self.output_on{match self.start_output(){Ok(())=>self.notify("Выход NexoraFX включён"),Err(e)=>{self.output_on=false;self.stop_output();self.notify(e)}}}else{self.stop_output();self.notify("Обработка выхода выключена");}}});
+        ui.vertical(|ui|{ui.set_min_width(260.);section(ui,"ОБРАБОТКА ВЫХОДА");card(ui,|ui|{ui.label(RichText::new("Маршрутизация через NexoraFX").color(TEXT).strong());ui.add_space(5.);ui.label(RichText::new("Устройство по умолчанию не меняется: потоки приложений проходят через внутреннюю обработку NexoraFX и возвращаются на выбранный выход.").color(MUTED).size(12.));ui.add_space(12.);let label=if self.output_on{"Обработка включена"}else{"Включить обработку"};if big_button(ui,label,self.output_on){self.output_on=!self.output_on;if self.output_on{match self.start_output(){Ok(())=>self.notify("Выход NexoraFX включён"),Err(e)=>{self.output_on=false;self.stop_output();self.notify(e)}}}else{self.stop_output();self.notify("Обработка выхода выключена");}}});
             ui.add_space(14.);section(ui,"УРОВЕНЬ АУДИОСИГНАЛА");card(ui,|ui|{let (rect,_)=ui.allocate_exact_size(Vec2::new(ui.available_width(),160.),egui::Sense::hover());draw_spectrum(ui.painter(),rect,*self.meter_level.lock().unwrap_or_else(|e|e.into_inner()));ui.label(RichText::new(if self.output_on{"Амплитуда сигнала по статистике FFmpeg"}else{"Включите обработку для маршрутизации аудио"}).color(MUTED).size(11.));});
             ui.add_space(14.);section(ui,"СОСТОЯНИЕ");status_card(ui,if self.output_on{"Цепочка фильтров активна"}else{"Ожидание аудиоустройства"},self.output_on);
         });
     });
  }
  fn mic_ui(&mut self,ui:&mut egui::Ui){ui.horizontal(|ui|{
-    ui.allocate_ui_with_layout(Vec2::new(ui.available_width()*0.58,ui.available_height()),egui::Layout::top_down(egui::Align::Min),|ui|{section(ui,"УСТРОЙСТВО ВВОДА");if device_combo(ui,"Микрофон",&self.sources,&mut self.source_idx){self.input_gain_dirty_since=Some(Instant::now());if self.mic_on{self.stop_mic();self.toggle_mic();}}if !self.mic_pro.enabled{ui.add_space(12.);let old_gain=self.input_gain;slider_card(ui,"Уровень входа",&mut self.input_gain,0.0..=150.0," %");if (old_gain-self.input_gain).abs()>0.1{self.input_gain_dirty_since=Some(Instant::now());}if self.input_gain>100.0{ui.label(RichText::new("Внимание: вход выше 100% может перегрузить сигнал.").color(ORANGE).size(11.));}}ui.add_space(12.);section(ui,"РЕЖИМ МИКРОФОНА");
+    ui.allocate_ui_with_layout(Vec2::new(ui.available_width()*0.58,ui.available_height()),egui::Layout::top_down(egui::Align::Min),|ui|{section(ui,"УСТРОЙСТВО ВВОДА");if button(ui,"Обновить устройства",MUTED){self.refresh_devices();}if device_combo(ui,"Микрофон",&self.sources,&mut self.source_idx){self.input_gain_dirty_since=Some(Instant::now());if self.mic_on{self.stop_mic();self.toggle_mic();}}if !self.mic_pro.enabled{ui.add_space(12.);let old_gain=self.input_gain;slider_card(ui,"Уровень входа",&mut self.input_gain,0.0..=150.0," %");if (old_gain-self.input_gain).abs()>0.1{self.input_gain_dirty_since=Some(Instant::now());}if self.input_gain>100.0{ui.label(RichText::new("Внимание: вход выше 100% может перегрузить сигнал.").color(ORANGE).size(11.));}}ui.add_space(12.);section(ui,"РЕЖИМ МИКРОФОНА");
     for (mode,title,desc) in [(MicMode::Natural,"Естественный звук","Без пресетов и автоматической компрессии"),(MicMode::Studio,"Студийный голос","Шумоподавление, компрессор, деэссер и тёплая подача"),(MicMode::Radio,"Радиоведущий","Глубокий тембр и ограничитель пиков"),(MicMode::Low,"Низкий голос","Сдвиг тона вниз"),(MicMode::High,"Высокий голос","Сдвиг тона вверх"),(MicMode::Robot,"Робот","Кольцевая модуляция"),(MicMode::Echo,"Эхо и реверберация","Задержка и хвост реверберации")] {if mode_button(ui,&mut self.mic_mode,mode,title,desc){self.mic_pro.enabled=false;if self.mic_on{self.stop_mic();self.toggle_mic();}}}
     self.professional_mic_ui(ui);self.user_presets_ui(ui);
     });ui.add_space(14.);ui.vertical(|ui|{ui.set_min_width(260.);section(ui,"ЖИВОЙ ВХОД");card(ui,|ui|{ui.label(RichText::new("Микрофонный сигнал").color(TEXT).strong());ui.add_space(10.);let (r,_)=ui.allocate_exact_size(Vec2::new(ui.available_width(),18.),egui::Sense::hover());meter(ui.painter(),r,*self.meter_level.lock().unwrap_or_else(|e|e.into_inner()));ui.add_space(7.);ui.label(RichText::new(if self.mic_on{"Уровень контролируется аудиодвижком"}else{"Включите цепочку обработки"}).color(MUTED).size(11.));});ui.add_space(12.);if big_button(ui,if self.mic_on{"Остановить обработку микрофона"}else{"Включить обработку микрофона"},self.mic_on){self.toggle_mic();}ui.label(RichText::new("При включении обработанный сигнал становится источником микрофона по умолчанию; уже открытые приложения могут потребовать переподключения микрофона.").color(MUTED).size(10.));ui.add_space(8.);let mut monitor=self.mic_monitor;if ui.checkbox(&mut monitor,"Прослушивать обработанный микрофон").changed(){self.mic_monitor=monitor;if self.mic_on{if monitor{self.notify("Наденьте наушники: прослушивание через колонки может вызвать обратную связь.");if let Err(e)=self.start_monitor(){self.notify(e)}}else{kill(&mut self.monitor_child);}}}if self.mic_monitor{ui.label(RichText::new("Внимание: используйте наушники, чтобы избежать акустической обратной связи.").color(ORANGE).size(11.));}ui.add_space(10.);status_card(ui,if self.mic_on{"Микрофон обрабатывается в реальном времени"}else{"Микрофон не обрабатывается"},self.mic_on);});});}
@@ -250,7 +286,32 @@ impl App {
  fn open_studio_file(&mut self,path:&Path){match Command::new("nexora-studio").arg(path).spawn(){Ok(_)=>self.notify("Файл открыт в NexoraStudio"),Err(_)=>self.notify("Не найдено приложение nexora-studio")}}
  fn open_studio_latest(&mut self){let base=PathBuf::from(std::env::var("HOME").unwrap_or_else(|_|".".into())).join("Nexora/Media/Audio");let file=std::fs::read_dir(base).ok().and_then(|it|it.flatten().filter_map(|e|{let m=e.metadata().ok()?;Some((m.modified().ok()?,e.path()))}).max_by_key(|x|x.0).map(|x|x.1));if let Some(p)=file{self.open_studio_file(&p)}else{self.notify("Сначала запишите или выберите аудиофайл")}}
 }
-fn header(ui:&mut egui::Ui,app:&mut App){ui.horizontal(|ui|{ui.vertical(|ui|{ui.horizontal(|ui|{ui.label(RichText::new("NEXORA").size(28.).strong().color(TEXT));ui.label(RichText::new("FX").size(28.).strong().color(CYAN));});ui.label(RichText::new("АУДИОСТУДИЯ РЕАЛЬНОГО ВРЕМЕНИ").size(10.).color(MUTED));});ui.with_layout(egui::Layout::right_to_left(egui::Align::Center),|ui|{let ready=*app.update_ready.lock().unwrap_or_else(|e|e.into_inner());if ready{let label=if app.updating{format!("{} Обновление…",egui_phosphor::regular::ARROW_CLOCKWISE)}else{format!("{} Обновить NexoraFX",egui_phosphor::regular::FIRE)};if button(ui,&label,ORANGE)&&!app.updating{app.do_update();}}else{ui.label(RichText::new("АУДИОСИСТЕМА ГОТОВА").size(10.).color(GREEN));}ui.add_space(12.);});});}
+fn header(ui:&mut egui::Ui,app:&mut App){
+    ui.horizontal(|ui|{
+        ui.vertical(|ui|{
+            ui.horizontal(|ui|{
+                ui.label(RichText::new("NEXORA").size(28.).strong().color(TEXT));
+                ui.label(RichText::new("FX").size(28.).strong().color(CYAN));
+            });
+            ui.label(RichText::new("АУДИОСТУДИЯ РЕАЛЬНОГО ВРЕМЕНИ").size(10.).color(MUTED));
+        });
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center),|ui|{
+            let ready=*app.update_ready.lock().unwrap_or_else(|e|e.into_inner());
+            if ready{
+                let label=if app.updating{format!("{} Обновление…",egui_phosphor::regular::ARROW_CLOCKWISE)}else{format!("{} Обновить NexoraFX",egui_phosphor::regular::FIRE)};
+                if button(ui,&label,ORANGE)&&!app.updating{app.do_update();}
+            }
+            let (status,color)=match(app.sinks.is_empty(),app.sources.is_empty()){
+                (true,true)=>("АУДИОУСТРОЙСТВА НЕ НАЙДЕНЫ",ORANGE),
+                (true,false)=>("НЕТ УСТРОЙСТВА ВЫВОДА",ORANGE),
+                (false,true)=>("НЕТ МИКРОФОНА",ORANGE),
+                (false,false)=>("АУДИОУСТРОЙСТВА НАЙДЕНЫ",GREEN),
+            };
+            ui.label(RichText::new(status).size(10.).color(color));
+            ui.add_space(12.);
+        });
+    });
+}
 fn tab(ui:&mut egui::Ui,current:&mut Workspace,workspace:Workspace,icon:&str,title:&str,sub:&str){let selected=*current==workspace;let (rect,response)=ui.allocate_exact_size(Vec2::new((ui.available_width()-24.)/3.,62.),egui::Sense::click());let fill=if selected{PANEL2}else{PANEL};ui.painter().rect_filled(rect,10.,fill);if selected{ui.painter().line_segment([Pos2::new(rect.left()+12.,rect.bottom()-2.),Pos2::new(rect.right()-12.,rect.bottom()-2.)],Stroke::new(2_f32,CYAN));}let c=if selected{CYAN}else{MUTED};paint_icon(ui.painter(),Pos2::new(rect.left()+22.,rect.center().y),icon,c);ui.painter().text(Pos2::new(rect.left()+42.,rect.center().y-8.),egui::Align2::LEFT_CENTER,title,FontId::proportional(14.),if selected{TEXT}else{MUTED});ui.painter().text(Pos2::new(rect.left()+42.,rect.center().y+12.),egui::Align2::LEFT_CENTER,sub,FontId::proportional(10.),MUTED);if response.clicked(){*current=workspace;}}
 fn section(ui:&mut egui::Ui,label:&str){ui.label(RichText::new(label).size(10.).strong().color(MUTED));ui.add_space(7.);}
 fn card(ui:&mut egui::Ui,add:impl FnOnce(&mut egui::Ui)){egui::Frame::new().fill(PANEL).corner_radius(10).inner_margin(14.).show(ui,add);}
@@ -269,14 +330,23 @@ fn paint_icon(p:&egui::Painter,pos:Pos2,name:&str,color:Color32){let glyph=match
 fn professional_slider(ui:&mut egui::Ui,label:&str,value:&mut f32,range:std::ops::RangeInclusive<f32>,unit:&str,hint:&str){ui.horizontal(|ui|{ui.label(RichText::new(label).color(TEXT).size(11.));ui.add(egui::Slider::new(value,range).show_value(false));ui.label(RichText::new(format!("{:.1} {}",*value,unit)).color(CYAN).size(11.));});ui.label(RichText::new(hint).color(MUTED).size(10.));}
 fn user_presets_path()->PathBuf{let base=std::env::var("XDG_CONFIG_HOME").map(PathBuf::from).ok().or_else(||std::env::var("HOME").ok().map(|h|PathBuf::from(h).join(".config"))).unwrap_or_else(||PathBuf::from("."));base.join("nexora-fx").join("presets.json")}
 fn load_user_presets()->Vec<UserPreset>{let path=user_presets_path();let Ok(meta)=std::fs::metadata(&path)else{return Vec::new()};if meta.len()>64*1024{return Vec::new()}let Ok(data)=std::fs::read(path)else{return Vec::new()};let Ok(mut presets)=serde_json::from_slice::<Vec<UserPreset>>(&data)else{return Vec::new()};presets.truncate(20);presets.retain(|p|!p.name.trim().is_empty()&&p.name.chars().count()<=40);presets}
-fn save_user_presets(presets:&[UserPreset])->Result<(),String>{if presets.len()>20{return Err("Превышен лимит пресетов".into())}let path=user_presets_path();let parent=path.parent().ok_or_else(||"Не удалось определить каталог настроек".to_string())?;std::fs::create_dir_all(parent).map_err(|e|e.to_string())?;let data=serde_json::to_vec_pretty(presets).map_err(|e|e.to_string())?;if data.len()>64*1024{return Err("Файл пресетов превысил 64 КиБ".into())}let temp=parent.join(format!("presets.{}.tmp",std::process::id()));{use std::io::Write;let mut file=std::fs::File::create(&temp).map_err(|e|e.to_string())?;file.write_all(&data).map_err(|e|e.to_string())?;file.sync_all().map_err(|e|e.to_string())?;}std::fs::rename(temp,path).map_err(|e|e.to_string())}
+fn save_user_presets(presets:&[UserPreset])->Result<(),String>{if presets.len()>20{return Err("Превышен лимит пресетов".into())}let path=user_presets_path();if path.exists(){let metadata=std::fs::metadata(&path).map_err(|e|e.to_string())?;if metadata.len()>64*1024{return Err("Файл пресетов превышает 64 КиБ и не перезаписан".into())}let existing=std::fs::read(&path).map_err(|e|e.to_string())?;let saved:Vec<UserPreset>=serde_json::from_slice(&existing).map_err(|_|"Файл пресетов повреждён и не перезаписан".to_string())?;if saved.len()>20||saved.iter().any(|p|p.name.trim().is_empty()||p.name.chars().count()>40){return Err("Файл пресетов содержит неподдерживаемые записи и не перезаписан".into())}}let parent=path.parent().ok_or_else(||"Не удалось определить каталог настроек".to_string())?;std::fs::create_dir_all(parent).map_err(|e|e.to_string())?;let data=serde_json::to_vec_pretty(presets).map_err(|e|e.to_string())?;if data.len()>64*1024{return Err("Файл пресетов превысил 64 КиБ".into())}let temp=parent.join(format!("presets.{}.tmp",std::process::id()));{use std::io::Write;let mut file=std::fs::File::create(&temp).map_err(|e|e.to_string())?;file.write_all(&data).map_err(|e|e.to_string())?;file.sync_all().map_err(|e|e.to_string())?;}std::fs::rename(temp,path).map_err(|e|e.to_string())}
 fn get_devices()->(Vec<Device>,Vec<Device>){(devices("sinks"),devices("sources"))}
 fn devices(kind:&str)->Vec<Device>{let output=Command::new("pactl").args(["list",kind,"short"]).output().ok();output.map(|o|String::from_utf8_lossy(&o.stdout).lines().filter_map(|l|{let mut p=l.split_whitespace();let _index=p.next()?;let name=p.next()?.to_string();if name.ends_with(".monitor")||name.starts_with("nexorafx_"){return None}let desc=name.replace(&['.','_'][..]," ");Some(Device{name,description:desc})}).collect()).unwrap_or_default()}
+fn default_device_name(kind:&str)->Option<String>{let command=match kind{"sink"=>"get-default-sink","source"=>"get-default-source",_=>return None};let output=Command::new("pactl").arg(command).output().ok()?;if !output.status.success(){return None}let name=String::from_utf8_lossy(&output.stdout).trim().to_string();if name.is_empty(){None}else{Some(name)}}
+fn device_index(devices:&[Device],preferred:Option<&str>,system_default:Option<&str>)->usize{preferred.and_then(|name|devices.iter().position(|d|d.name==name)).or_else(||system_default.and_then(|name|devices.iter().position(|d|d.name==name))).unwrap_or(0)}
 fn run_at(dir:&Path,cmd:&str,args:&[&str],cancel:&std::sync::atomic::AtomicBool)->Result<(),String>{use std::os::unix::process::CommandExt;let mut command=Command::new(cmd);command.args(args).current_dir(dir).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).process_group(0);let mut child=command.spawn().map_err(|e|format!("{cmd}: {e}"))?;loop{if cancel.load(std::sync::atomic::Ordering::Acquire){kill_process_group(&mut child);return Err("Операция отменена при закрытии приложения".into());}match child.try_wait(){Ok(Some(s)) if s.success()=>return Ok(()),Ok(Some(s))=>return Err(format!("{cmd} завершился с кодом {}",s.code().unwrap_or(-1))),Err(e)=>{kill_process_group(&mut child);return Err(format!("{cmd}: {e}"));},_=>std::thread::sleep(Duration::from_millis(100))}}}
 fn git_fetch_bounded(root:&Path,cancel:&std::sync::atomic::AtomicBool)->Result<(),String>{use std::os::unix::process::CommandExt;let mut command=Command::new("git");command.args(["fetch","origin"]).current_dir(root).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).process_group(0);let mut child=command.spawn().map_err(|e|e.to_string())?;let deadline=Instant::now()+Duration::from_secs(20);loop{if cancel.load(std::sync::atomic::Ordering::Acquire)||Instant::now()>=deadline{kill_process_group(&mut child);return Err("Проверка обновлений отменена или превышен лимит ожидания".into());}match child.try_wait(){Ok(Some(status))=>return if status.success(){Ok(())}else{Err("git fetch завершился с ошибкой".into())},Err(e)=>{kill_process_group(&mut child);return Err(e.to_string());},_=>std::thread::sleep(Duration::from_millis(200))}}}
 fn kill_process_group(child:&mut Child){unsafe{libc::kill(-(child.id() as i32),libc::SIGKILL);}let _=child.wait();}
 fn run(cmd:&str,args:&[&str])->Result<(),String>{let out=Command::new(cmd).args(args).output().map_err(|e|format!("{cmd}: {e}"))?;if out.status.success(){Ok(())}else{Err(String::from_utf8_lossy(&out.stderr).trim().to_string())}}
 fn move_sink_inputs(target:&str){if let Ok(out)=Command::new("pactl").args(["list","short","sink-inputs"]).output(){for line in String::from_utf8_lossy(&out.stdout).lines(){if let Some(id)=line.split_whitespace().next(){let _=run_quiet("pactl", &["move-sink-input",id,target]);}}}}
+fn internal_sink_indices()->Result<Vec<String>,String>{let out=Command::new("pactl").args(["list","short","sinks"]).output().map_err(|e|e.to_string())?;if !out.status.success(){return Err(String::from_utf8_lossy(&out.stderr).trim().to_string())}Ok(String::from_utf8_lossy(&out.stdout).lines().filter_map(|line|{let mut fields=line.split_whitespace();let id=fields.next()?;let name=fields.next()?;name.starts_with("nexorafx_").then(||id.to_string())}).collect())}
+fn sink_input_routes()->Result<Vec<(u32,String,Option<u32>)>,String>{let out=Command::new("pactl").args(["list","sink-inputs"]).output().map_err(|e|e.to_string())?;if !out.status.success(){return Err(String::from_utf8_lossy(&out.stderr).trim().to_string())}Ok(parse_sink_input_routes(&String::from_utf8_lossy(&out.stdout)))}
+fn parse_sink_input_routes(text:&str)->Vec<(u32,String,Option<u32>)>{let mut routes=Vec::new();let mut current:Option<(u32,Option<String>,Option<u32>)>=None;for line in text.lines(){let line=line.trim();if let Some(id)=line.strip_prefix("Sink Input #"){if let Some((input,Some(sink),pid))=current.take(){routes.push((input,sink,pid));}current=id.parse::<u32>().ok().map(|id|(id,None,None));continue}let Some((_,sink,pid))=current.as_mut()else{continue};if let Some(value)=line.strip_prefix("Sink: "){*sink=value.split_whitespace().next().map(str::to_string);}else if let Some(value)=line.strip_prefix("application.process.id = "){*pid=value.trim().trim_matches('"').parse::<u32>().ok();}}if let Some((input,Some(sink),pid))=current{routes.push((input,sink,pid));}routes}
+fn sink_input_route(id:u32)->Option<(String,Option<u32>)>{sink_input_routes().ok()?.into_iter().find(|(input,_,_)|*input==id).map(|(_,sink,pid)|(sink,pid))}
+fn move_user_sink_inputs(target:&str,excluded_pid:Option<u32>)->Result<(),String>{let internal=internal_sink_indices()?;for(id,sink,pid)in sink_input_routes()?{if internal.contains(&sink)||pid==excluded_pid{continue}let _=run_quiet("pactl", &["move-sink-input",&id.to_string(),target]);}Ok(())}
+fn move_sink_inputs_from(source:&str,target:&str){let source_id=Command::new("pactl").args(["list","short","sinks"]).output().ok().and_then(|out|String::from_utf8_lossy(&out.stdout).lines().find_map(|line|{let mut fields=line.split_whitespace();let id=fields.next()?;let name=fields.next()?;(name==source).then(||id.to_string())}));let Some(source_id)=source_id else{return};if let Ok(routes)=sink_input_routes(){for(id,sink,_)in routes{if sink==source_id{let _=run_quiet("pactl", &["move-sink-input",&id.to_string(),target]);}}}}
+fn parse_new_sink_input_event(line:&str)->Option<u32>{line.split_once("Event 'new' on sink-input #")?.1.split_whitespace().next()?.parse().ok()}
 fn run_quiet(cmd:&str,args:&[&str])->Result<(),String>{let status=Command::new(cmd).args(args).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).status().map_err(|e|e.to_string())?;if status.success(){Ok(())}else{Err(format!("{cmd} завершился с кодом {}",status.code().unwrap_or(-1)))}}
 fn find_update_repo()->Option<PathBuf>{let mut candidates=Vec::new();if let Ok(v)=std::env::var("NEXORAFX_SOURCE"){candidates.push(PathBuf::from(v));}if let Ok(v)=std::env::current_dir(){candidates.push(v);}candidates.push(PathBuf::from(env!("CARGO_MANIFEST_DIR")));if let Ok(home)=std::env::var("HOME"){candidates.push(PathBuf::from(home).join("Nexora/Source/NexoraFX"));}candidates.into_iter().find(|p|p.join(".git").exists())}
 fn with_meter(filters:&str)->String{if filters.is_empty(){"astats=metadata=1:reset=1,ametadata=print:key=lavfi.astats.Overall.RMS_level".into()}else{format!("{filters},astats=metadata=1:reset=1,ametadata=print:key=lavfi.astats.Overall.RMS_level")}}
@@ -284,15 +354,103 @@ fn spawn_meter(cmd:&str,args:&[&str],level:Arc<Mutex<f32>>,history:Arc<Mutex<Vec
 fn reap(child:&mut Option<Child>)->Option<bool>{let status=match child.as_mut(){Some(c)=>match c.try_wait(){Ok(Some(status))=>Some(status.success()),Err(_)=>{let _=c.kill();let _=c.wait();Some(false)},_=>None},None=>None};if status.is_some(){child.take();}status}
 fn spawn(cmd:&str,args:&[&str])->Result<Child,String>{Command::new(cmd).args(args).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn().map_err(|e|format!("{cmd}: {e}"))}
 fn kill(child:&mut Option<Child>){if let Some(mut c)=child.take(){if let Some(mut input)=c.stdin.take(){use std::io::Write;let _=input.write_all(b"q\n");}for _ in 0..10{if c.try_wait().ok().flatten().is_some(){return}std::thread::sleep(Duration::from_millis(20));}let _=c.kill();let _=c.wait();}}
-fn ensure_null_sink(name:&str)->Result<(),String>{let known=Command::new("pactl").args(["list","short","sinks"]).output().ok().map(|o|String::from_utf8_lossy(&o.stdout).contains(name)).unwrap_or(false);if !known{run("pactl", &["load-module","module-null-sink",&format!("sink_name={name}"),&format!("sink_properties=device.description={name}")])?;}Ok(())}
-fn mic_filters(mode:MicMode,eq:&str,pro:Option<&MicPro>)->String{if let Some(p)=pro{let mut f=Vec::new();match mode{MicMode::Natural=>{},MicMode::Studio=>f.push("highpass=f=75,equalizer=f=180:width_type=o:width=1:g=2".into()),MicMode::Radio=>f.push("highpass=f=65,bass=g=5:f=110:w=0.7".into()),MicMode::Low=>f.push("asetrate=44100*0.82,aresample=44100,atempo=1.22".into()),MicMode::High=>f.push("asetrate=44100*1.2,aresample=44100,atempo=0.833".into()),MicMode::Robot=>f.push("afftfilt=real='hypot(re,im)':imag='0'".into()),MicMode::Echo=>f.push("aecho=0.8:0.88:60:0.35".into())}if p.noise_enabled{f.push(format!("afftdn=nf=-{:.1}",p.noise_db));}if p.eq_enabled{for(i,(_,hz))in BANDS.iter().enumerate(){let gain=p.bands[i];if gain.abs()>0.05{f.push(format!("equalizer=f={hz}:width_type=o:width=1:g={gain:.2}"));}}}if p.compressor_enabled{f.push(compressor_filter(p.threshold_db,p.ratio,p.attack_ms,p.release_ms));}if p.deesser_enabled{f.push(format!("deesser=i={:.2}:m=0.5:f={:.2}",p.deesser_intensity/100.0,p.deesser_band_percent/100.0));}if p.limiter_enabled{f.push(limiter_filter(p.ceiling_db));}f.join(",")}else{let base=match mode{MicMode::Natural=>String::new(),MicMode::Studio=>"afftdn=nf=-35,acompressor=threshold=0.20:ratio=2:attack=20:release=300,deesser=i=0.25:m=0.5:f=0.5,highpass=f=75,equalizer=f=180:width_type=o:width=1:g=2".to_string(),MicMode::Radio=>"highpass=f=65,bass=g=5:f=110:w=0.7,acompressor=threshold=0.12:ratio=3:attack=15:release=300,alimiter=limit=0.92:attack=5:release=250:level=disabled".into(),MicMode::Low=>"asetrate=44100*0.82,aresample=44100,atempo=1.22".into(),MicMode::High=>"asetrate=44100*1.2,aresample=44100,atempo=0.833".into(),MicMode::Robot=>"afftfilt=real='hypot(re,im)':imag='0'".into(),MicMode::Echo=>"aecho=0.8:0.88:60:0.35".into()};if eq.is_empty(){base}else{format!("{base},{eq}")}}}
+fn finish_recording(child:&mut Option<Child>)->bool{let Some(mut process)=child.take()else{return false};if let Some(mut input)=process.stdin.take(){use std::io::Write;let _=input.write_all(b"q\n");}for _ in 0..100{match process.try_wait(){Ok(Some(status))=>return status.success(),Err(_)=>break,_=>std::thread::sleep(Duration::from_millis(20))}}let _=process.kill();let _=process.wait();false}
+fn ensure_null_sink(name:&str)->Result<(),String>{let known=Command::new("pactl").args(["list","short","sinks"]).output().ok().map(|o|String::from_utf8_lossy(&o.stdout).lines().any(|line|line.split_whitespace().nth(1)==Some(name))).unwrap_or(false);if !known{run("pactl", &["load-module","module-null-sink",&format!("sink_name={name}"),"sink_properties=device.description=NexoraFX,device.class=filter,priority.session=0,node.virtual=true"])?;}let _=run_quiet("pactl", &["update-sink-proplist",name,"device.description=NexoraFX device.class=filter priority.session=0 node.virtual=true"]);Ok(())}
+fn mic_filters(mode:MicMode,eq:&str,pro:Option<&MicPro>)->String{if let Some(p)=pro{let mut f=Vec::new();match mode{MicMode::Natural=>{},MicMode::Studio=>f.push("highpass=f=75,equalizer=f=180:width_type=o:width=1:g=2".into()),MicMode::Radio=>f.push("highpass=f=65,bass=g=5:f=110:w=0.7".into()),MicMode::Low=>f.push("asetrate=44100*0.82,aresample=44100,atempo=1.22".into()),MicMode::High=>f.push("asetrate=44100*1.2,aresample=44100,atempo=0.833".into()),MicMode::Robot=>f.push("afftfilt=real='hypot(re,im)':imag='0'".into()),MicMode::Echo=>f.push("aecho=0.8:0.88:60:0.35".into())}if p.noise_enabled{f.push(format!("afftdn=nf=-{:.1}",p.noise_db));}if p.eq_enabled{for(i,(_,hz))in BANDS.iter().enumerate(){let gain=p.bands[i];if gain.abs()>0.05{f.push(format!("equalizer=f={hz}:width_type=o:width=1:g={gain:.2}"));}}}if p.compressor_enabled{f.push(compressor_filter(p.threshold_db,p.ratio,p.attack_ms,p.release_ms));}if p.deesser_enabled{f.push(format!("deesser=i={:.2}:m=0.5:f={:.2}",p.deesser_intensity/100.0,p.deesser_band_percent/100.0));}if p.limiter_enabled{f.push(limiter_filter(p.ceiling_db));}f.join(",")}else{let base=match mode{MicMode::Natural=>String::new(),MicMode::Studio=>"afftdn=nf=-35,acompressor=threshold=0.20:ratio=2:attack=20:release=300,deesser=i=0.25:m=0.5:f=0.5,highpass=f=75,equalizer=f=180:width_type=o:width=1:g=2".to_string(),MicMode::Radio=>"highpass=f=65,bass=g=5:f=110:w=0.7,acompressor=threshold=0.12:ratio=3:attack=15:release=300,alimiter=limit=0.92:attack=5:release=250:level=disabled".into(),MicMode::Low=>"asetrate=44100*0.82,aresample=44100,atempo=1.22".into(),MicMode::High=>"asetrate=44100*1.2,aresample=44100,atempo=0.833".into(),MicMode::Robot=>"afftfilt=real='hypot(re,im)':imag='0'".into(),MicMode::Echo=>"aecho=0.8:0.88:60:0.35".into()};if eq.is_empty(){base}else if base.is_empty(){eq.to_string()}else{format!("{base},{eq}")}}}
 fn compressor_filter(threshold_db:f32,ratio:f32,attack_ms:f32,release_ms:f32)->String{let threshold=10.0_f32.powf(threshold_db/20.0);format!("acompressor=threshold={threshold:.5}:ratio={ratio:.2}:attack={attack_ms:.1}:release={release_ms:.1}")}
 fn limiter_filter(ceiling_db:f32)->String{let ceiling=10.0_f32.powf(ceiling_db/20.0);format!("alimiter=limit={ceiling:.5}:attack=5:release=250:level=disabled")}
 
+fn system_recording_source(output_on:bool,default_sink:Option<&str>,selected_sink:Option<&str>)->Option<String>{if output_on{Some("nexorafx_output.monitor".into())}else{default_sink.or(selected_sink).map(|sink|format!("{sink}.monitor"))}}
+fn stale_route_targets(default_sink:Option<&str>,sinks:&[Device],default_source:Option<&str>,sources:&[Device])->(Option<String>,Option<String>){let sink=if default_sink==Some("nexorafx_output"){sinks.first().map(|d|d.name.clone())}else{None};let source=if default_source==Some("nexorafx_mic.monitor"){sources.first().map(|d|d.name.clone())}else{None};(sink,source)}
+fn non_overwriting_path(path:&Path)->PathBuf{if !path.exists(){return path.to_path_buf()}let parent=path.parent().unwrap_or_else(||Path::new("."));let stem=path.file_stem().unwrap_or_default().to_string_lossy();let extension=path.extension().map(|e|format!(".{}",e.to_string_lossy())).unwrap_or_default();for index in 2u32..=u32::MAX{let candidate=parent.join(format!("{stem} ({index}){extension}"));if !candidate.exists(){return candidate}}path.to_path_buf()}
 fn format_time(sec:f32)->String{let tenths=(sec.max(0.)*10.) as u64;format!("{:02}:{:02}.{}",tenths/600,(tenths/10)%60,tenths%10)}
 fn chrono_free_timestamp()->String{use std::time::{SystemTime,UNIX_EPOCH};SystemTime::now().duration_since(UNIX_EPOCH).map(|d|d.as_secs().to_string()).unwrap_or_else(|_|"audio".into())}
 fn setup_fonts(ctx:&egui::Context){let mut fonts=egui::FontDefinitions::default();let path=["/usr/share/fonts/noto/NotoSans-Regular.ttf","/usr/share/fonts/TTF/DejaVuSans.ttf"].iter().find(|p|Path::new(p).exists());if let Some(path)=path{if let Ok(bytes)=std::fs::read(path){fonts.font_data.insert("nexora_cyrillic".into(),Arc::new(FontData::from_owned(bytes)));fonts.families.entry(FontFamily::Proportional).or_default().insert(0,"nexora_cyrillic".into());}}
     egui_phosphor::add_to_fonts(&mut fonts,egui_phosphor::Variant::Regular);
     ctx.set_fonts(fonts);
 }
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn device(name:&str)->Device { Device{name:name.into(),description:name.into()} }
+
+    #[test]
+    fn device_selection_prefers_previous_device_then_system_default(){
+        let list=vec![device("usb-dock"),device("headphones"),device("hdmi")];
+        assert_eq!(device_index(&list,Some("headphones"),Some("hdmi")),1);
+        assert_eq!(device_index(&list,Some("removed"),Some("hdmi")),2);
+        assert_eq!(device_index(&list,None,None),0);
+    }
+
+    #[test]
+    fn natural_microphone_mode_has_no_builtin_processing(){
+        assert!(mic_filters(MicMode::Natural,"",None).is_empty());
+    }
+
+    #[test]
+    fn natural_mode_appends_manual_filter_without_leading_separator(){
+        assert_eq!(mic_filters(MicMode::Natural,"equalizer=f=1000:g=2",None),"equalizer=f=1000:g=2");
+    }
+
+    #[test]
+    fn loaded_profile_values_are_bounded(){
+        let mut profile=MicPro::default();
+        profile.bands[0]=99.0;
+        profile.deesser_intensity=-5.0;
+        profile.sanitize();
+        assert_eq!(profile.bands[0],12.0);
+        assert_eq!(profile.deesser_intensity,0.0);
+    }
+
+    #[test]
+    fn pulse_router_only_handles_new_sink_inputs_and_reads_origin(){
+        assert_eq!(parse_new_sink_input_event("Event 'new' on sink-input #17"),Some(17));
+        assert_eq!(parse_new_sink_input_event("Event 'change' on sink-input #17"),None);
+        let routes=parse_sink_input_routes("Sink Input #17\n    Sink: 4\n    Properties:\n        application.process.id = \"9021\"\nSink Input #18\n    Sink: 6\n");
+        assert_eq!(routes,vec![(17,"4".into(),Some(9021)),(18,"6".into(),None)]);
+    }
+
+    #[test]
+    fn stale_nexora_audio_routes_fall_back_to_real_devices(){
+        let sinks=vec![device("speakers")];
+        let sources=vec![device("microphone")];
+        assert_eq!(stale_route_targets(Some("nexorafx_output"),&sinks,Some("nexorafx_mic.monitor"),&sources),(Some("speakers".into()),Some("microphone".into())));
+        assert_eq!(stale_route_targets(Some("speakers"),&sinks,Some("microphone"),&sources),(None,None));
+    }
+
+    #[test]
+    fn system_recording_uses_a_concrete_sink_monitor(){
+        assert_eq!(system_recording_source(true,None,Some("headphones")).as_deref(),Some("nexorafx_output.monitor"));
+        assert_eq!(system_recording_source(false,Some("speakers"),Some("headphones")).as_deref(),Some("speakers.monitor"));
+        assert_eq!(system_recording_source(false,None,Some("headphones")).as_deref(),Some("headphones.monitor"));
+        assert_eq!(system_recording_source(false,None,None),None);
+    }
+
+    #[test]
+    fn generated_audio_paths_do_not_replace_existing_files(){
+        let nonce=std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
+        let dir=std::env::temp_dir().join(format!("nexorafx-path-test-{}-{nonce}",std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let original=dir.join("Запись.wav");
+        std::fs::write(&original,b"keep").unwrap();
+        let second=non_overwriting_path(&original);
+        assert!(second.ends_with("Запись (2).wav"));
+        std::fs::write(&second,b"keep too").unwrap();
+        let third=non_overwriting_path(&original);
+        assert!(third.ends_with("Запись (3).wav"));
+        assert_eq!(std::fs::read(&original).unwrap().as_slice(),b"keep");
+        let _=std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn saved_preset_round_trips_through_json(){
+        let preset=UserPreset{name:"Тест".into(),output:OutputPro::default(),microphone:MicPro::default(),output_volume:100.0,microphone_gain:100.0};
+        let encoded=serde_json::to_string(&preset).unwrap();
+        let decoded:UserPreset=serde_json::from_str(&encoded).unwrap();
+        assert_eq!(decoded.name,"Тест");
+        assert_eq!(decoded.output_volume,100.0);
+    }
+}
+
 fn main()->eframe::Result{let options=eframe::NativeOptions{viewport:egui::ViewportBuilder::default().with_app_id("nexora-fx").with_title("NexoraFX — аудиостудия").with_inner_size([1180.,820.]).with_min_inner_size([900.,650.]),..Default::default()};eframe::run_native("NexoraFX — аудиостудия",options,Box::new(|cc|{setup_fonts(&cc.egui_ctx);cc.egui_ctx.set_visuals(egui::Visuals::dark());Ok(Box::new(App::default()))}))}
