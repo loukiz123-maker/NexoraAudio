@@ -1038,7 +1038,7 @@ fn export_audio<F>(
 where F: FnMut(f32) {
     if target.exists() { return Err("Файл с таким именем уже существует; выберите другое имя".into()); }
     if same_path(source, target) { return Err("Перезапись исходного файла запрещена".into()); }
-    let codec = if matches!(format, ExportFormat::Mp3) { mp3_codec(cancel)? } else { format.codec() };
+    let codec = if matches!(format, ExportFormat::Mp3) { mp3_codec(cancel)? } else { format.codec().to_owned() };
     let graph = filter_graph(segments, volume, fade_in, fade_out)?;
     let staging = create_staging_path(target, format.extension())?;
     let args = vec![
