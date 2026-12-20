@@ -14,4 +14,4 @@ fi
 if [[ -x target/release/nexora-fx ]]; then
   exec target/release/nexora-fx "$@"
 fi
-cargo run --release -- "$@"
+exec cargo run --release -- "$@"

@@ -36,4 +36,12 @@ StartupWMClass=nexora-fx
 DBusActivatable=false
 Categories=AudioVideo;Audio;Mixer;
 EOF
+if command -v update-desktop-database >/dev/null 2>&1; then
+  update-desktop-database "$app_dir"
+fi
+if command -v kbuildsycoca6 >/dev/null 2>&1; then
+  kbuildsycoca6 --noincremental || printf '%s\n' 'Предупреждение: KDE не обновила кэш меню автоматически.' >&2
+elif command -v kbuildsycoca5 >/dev/null 2>&1; then
+  kbuildsycoca5 --noincremental || printf '%s\n' 'Предупреждение: KDE не обновила кэш меню автоматически.' >&2
+fi
 printf 'NexoraFX установлен: %s\n' "$bin_dir/nexora-fx"
