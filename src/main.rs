@@ -24,9 +24,9 @@ const BANDS: [(&str, f32); 10] = [("31 Гц",31.),("62 Гц",62.),("125 Гц",12
 #[derive(Clone, Copy, PartialEq)] enum Preset { Flat, Bass, Cinema, Game, Crystal, Voice }
 #[derive(Clone, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
-struct OutputPro { enabled:bool, eq_enabled:bool, bands:[f32;10], noise_enabled:bool, noise_db:f32, compressor_enabled:bool, threshold_db:f32, ratio:f32, attack_ms:f32, release_ms:f32, limiter_enabled:bool, ceiling_db:f32, bass_enabled:bool, bass_db:f32, stereo_enabled:bool, stereo_percent:f32, crossfeed_enabled:bool, crossfeed_strength_pct:f32, crossfeed_range_pct:f32 }
-impl Default for OutputPro {fn default()->Self{Self{enabled:false,eq_enabled:false,bands:[0.;10],noise_enabled:false,noise_db:20.,compressor_enabled:false,threshold_db:-18.,ratio:3.,attack_ms:15.,release_ms:180.,limiter_enabled:true,ceiling_db:-1.,bass_enabled:false,bass_db:4.,stereo_enabled:false,stereo_percent:25.,crossfeed_enabled:false,crossfeed_strength_pct:20.,crossfeed_range_pct:50.}}}
-impl OutputPro{fn sanitize(&mut self){for x in &mut self.bands{*x=x.clamp(-12.0,12.0);}self.noise_db=self.noise_db.clamp(5.0,35.0);self.threshold_db=self.threshold_db.clamp(-36.0,0.0);self.ratio=self.ratio.clamp(1.0,10.0);self.attack_ms=self.attack_ms.clamp(1.0,100.0);self.release_ms=self.release_ms.clamp(10.0,1000.0);self.ceiling_db=self.ceiling_db.clamp(-6.0,-0.1);self.bass_db=self.bass_db.clamp(0.0,12.0);self.stereo_percent=self.stereo_percent.clamp(0.0,100.0);self.crossfeed_strength_pct=self.crossfeed_strength_pct.clamp(0.0,100.0);self.crossfeed_range_pct=self.crossfeed_range_pct.clamp(0.0,100.0);}}
+struct OutputPro { enabled:bool, eq_enabled:bool, bands:[f32;10], noise_enabled:bool, noise_db:f32, compressor_enabled:bool, threshold_db:f32, ratio:f32, attack_ms:f32, release_ms:f32, limiter_enabled:bool, ceiling_db:f32, bass_enabled:bool, bass_db:f32, stereo_enabled:bool, stereo_percent:f32, crossfeed_enabled:bool, crossfeed_strength_pct:f32, crossfeed_range_pct:f32, crystalizer_enabled:bool, crystalizer_intensity_pct:f32 }
+impl Default for OutputPro {fn default()->Self{Self{enabled:false,eq_enabled:false,bands:[0.;10],noise_enabled:false,noise_db:20.,compressor_enabled:false,threshold_db:-18.,ratio:3.,attack_ms:15.,release_ms:180.,limiter_enabled:true,ceiling_db:-1.,bass_enabled:false,bass_db:4.,stereo_enabled:false,stereo_percent:25.,crossfeed_enabled:false,crossfeed_strength_pct:20.,crossfeed_range_pct:50.,crystalizer_enabled:false,crystalizer_intensity_pct:20.}}}
+impl OutputPro{fn sanitize(&mut self){for x in &mut self.bands{*x=x.clamp(-12.0,12.0);}self.noise_db=self.noise_db.clamp(5.0,35.0);self.threshold_db=self.threshold_db.clamp(-36.0,0.0);self.ratio=self.ratio.clamp(1.0,10.0);self.attack_ms=self.attack_ms.clamp(1.0,100.0);self.release_ms=self.release_ms.clamp(10.0,1000.0);self.ceiling_db=self.ceiling_db.clamp(-6.0,-0.1);self.bass_db=self.bass_db.clamp(0.0,12.0);self.stereo_percent=self.stereo_percent.clamp(0.0,100.0);self.crossfeed_strength_pct=self.crossfeed_strength_pct.clamp(0.0,100.0);self.crossfeed_range_pct=self.crossfeed_range_pct.clamp(0.0,100.0);self.crystalizer_intensity_pct=self.crystalizer_intensity_pct.clamp(-100.0,100.0);}}
 #[derive(Clone, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
 struct MicPro { enabled:bool, eq_enabled:bool, bands:[f32;10], noise_enabled:bool, noise_db:f32, gate_enabled:bool, gate_threshold_db:f32, gate_range_db:f32, gate_attack_ms:f32, gate_release_ms:f32, compressor_enabled:bool, threshold_db:f32, ratio:f32, attack_ms:f32, release_ms:f32, deesser_enabled:bool, deesser_intensity:f32, deesser_band_percent:f32, limiter_enabled:bool, ceiling_db:f32 }
@@ -71,6 +71,7 @@ impl App {
             let mut f=Vec::new();
             if self.output_pro.eq_enabled { for (i,(_,hz)) in BANDS.iter().enumerate(){let gain=self.output_pro.bands[i];if gain.abs()>0.05{f.push(format!("equalizer=f={hz}:width_type=o:width=1:g={gain:.2}"));}} }
             if self.output_pro.noise_enabled{f.push(format!("afftdn=nf=-{:.1}",self.output_pro.noise_db));}
+            if self.output_pro.crystalizer_enabled&&self.output_pro.crystalizer_intensity_pct.abs()>0.05{f.push(crystalizer_filter(self.output_pro.crystalizer_intensity_pct));}
             if self.output_pro.compressor_enabled{f.push(compressor_filter(self.output_pro.threshold_db,self.output_pro.ratio,self.output_pro.attack_ms,self.output_pro.release_ms));}
             if self.output_pro.bass_enabled&&self.output_pro.bass_db>0.0{f.push(format!("bass=g={:.1}:f=90:w=0.6",self.output_pro.bass_db));}
             if self.output_pro.stereo_enabled&&self.output_pro.stereo_percent>0.0{f.push(format!("extrastereo=m={:.2}:c=0.8",1.0+self.output_pro.stereo_percent/100.0));}
@@ -203,6 +204,9 @@ impl App {
             ui.separator();
             ui.horizontal(|ui|{ui.checkbox(&mut self.output_pro.noise_enabled,"Шумоподавление");if button(ui,"Сбросить шумоподавление",MUTED){self.output_pro.noise_enabled=false;self.output_pro.noise_db=20.;}});
             if self.output_pro.noise_enabled{professional_slider(ui,"Подавление шума",&mut self.output_pro.noise_db,5.0..=35.0,"дБ","FFmpeg afftdn: большее значение сильнее подавляет постоянный фон, но может приглушать детали.");}
+            ui.separator();
+            ui.horizontal(|ui|{ui.checkbox(&mut self.output_pro.crystalizer_enabled,"Кристаллизатор (детализация)");if button(ui,"Сбросить кристаллизатор",MUTED){self.output_pro.crystalizer_enabled=false;self.output_pro.crystalizer_intensity_pct=20.;}});
+            if self.output_pro.crystalizer_enabled{professional_slider(ui,"Интенсивность детализации",&mut self.output_pro.crystalizer_intensity_pct,-100.0..=100.0,"%","FFmpeg crystalizer подчёркивает быстрые изменения сигнала. Положительные значения могут сделать звук резче; отрицательные смягчают транзиенты. Начинайте с малого и сравнивайте при одинаковой громкости. Без лимитера повышенные пики могут вызвать клиппинг.");}
             ui.separator();
             ui.horizontal(|ui|{ui.checkbox(&mut self.output_pro.compressor_enabled,"Компрессор");if button(ui,"Сбросить компрессор",MUTED){self.output_pro.compressor_enabled=false;self.output_pro.threshold_db=-18.;self.output_pro.ratio=3.;self.output_pro.attack_ms=15.;self.output_pro.release_ms=180.;}});
             if self.output_pro.compressor_enabled{professional_slider(ui,"Порог срабатывания",&mut self.output_pro.threshold_db,-36.0..=0.0,"дБFS","Компрессия начинается выше заданного уровня.");professional_slider(ui,"Степень сжатия",&mut self.output_pro.ratio,1.0..=10.0,":1","Чем выше отношение, тем сильнее уменьшается динамика.");professional_slider(ui,"Атака",&mut self.output_pro.attack_ms,1.0..=100.0,"мс","Время реакции на превышение порога.");professional_slider(ui,"Восстановление",&mut self.output_pro.release_ms,10.0..=1000.0,"мс","Время возврата к обычному уровню.");}
@@ -382,6 +386,7 @@ fn mic_filters(mode:MicMode,eq:&str,pro:Option<&MicPro>)->String{if let Some(p)=
 fn compressor_filter(threshold_db:f32,ratio:f32,attack_ms:f32,release_ms:f32)->String{let threshold=10.0_f32.powf(threshold_db/20.0);format!("acompressor=threshold={threshold:.5}:ratio={ratio:.2}:attack={attack_ms:.1}:release={release_ms:.1}")}
 fn gate_filter(threshold_db:f32,range_db:f32,attack_ms:f32,release_ms:f32)->String{let threshold=10.0_f32.powf(threshold_db/20.0);let range=10.0_f32.powf(range_db/20.0);format!("agate=threshold={threshold:.6}:range={range:.6}:attack={attack_ms:.1}:release={release_ms:.1}")}
 fn crossfeed_filter(strength_pct:f32,range_pct:f32)->String{format!("crossfeed=strength={:.2}:range={:.2}:slope=0.50:level_in=0.90:level_out=1.00",strength_pct/100.0,range_pct/100.0)}
+fn crystalizer_filter(intensity_pct:f32)->String{format!("crystalizer=i={:.2}:c=0",intensity_pct/10.0)}
 fn limiter_filter(ceiling_db:f32)->String{let ceiling=10.0_f32.powf(ceiling_db/20.0);format!("alimiter=limit={ceiling:.5}:attack=5:release=250:level=disabled")}
 
 fn system_recording_source(output_on:bool,default_sink:Option<&str>,selected_sink:Option<&str>)->Option<String>{if output_on{Some("nexorafx_output.monitor".into())}else{default_sink.or(selected_sink).map(|sink|format!("{sink}.monitor"))}}
@@ -506,6 +511,19 @@ mod tests {
         let older:OutputPro=serde_json::from_str("{\"enabled\":true,\"eq_enabled\":true}").unwrap();
         assert!(!older.crossfeed_enabled);
         assert_eq!(older.crossfeed_strength_pct,20.0);
+    }
+
+    #[test]
+    fn crystalizer_is_optional_bounded_and_uses_non_clipping_mode(){
+        let mut profile=OutputPro::default();
+        profile.crystalizer_intensity_pct=150.0;profile.sanitize();
+        assert_eq!(profile.crystalizer_intensity_pct,100.0);
+        assert!(!profile.crystalizer_enabled);
+        assert_eq!(crystalizer_filter(20.0),"crystalizer=i=2.00:c=0");
+        assert_eq!(crystalizer_filter(-50.0),"crystalizer=i=-5.00:c=0");
+        let older:OutputPro=serde_json::from_str("{\"enabled\":true,\"eq_enabled\":true}").unwrap();
+        assert!(!older.crystalizer_enabled);
+        assert_eq!(older.crystalizer_intensity_pct,20.0);
     }
 
     #[test]
