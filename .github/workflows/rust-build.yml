@@ -1,0 +1,48 @@
+name: Rust build
+
+on:
+  push:
+    branches: [main, 'arena/**']
+  pull_request:
+    branches: [main]
+
+concurrency:
+  group: rust-build-${{ github.workflow }}-${{ github.event.pull_request.head.ref || github.ref_name }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Install Linux build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y pkg-config desktop-file-utils libx11-dev libxcb1-dev libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libegl1-mesa-dev libgl1-mesa-dev libdbus-1-dev ffmpeg
+      - name: Validate launchers and desktop entry
+        run: |
+          bash -n start.sh install-app.sh
+          desktop-file-validate packaging/nexora-audio.desktop
+      - name: Test
+        shell: bash
+        run: |
+          set +e
+          export CARGO_TERM_COLOR=never
+          cargo test --release 2>&1 | tee /tmp/cargo-test.log
+          result=${PIPESTATUS[0]}
+          {
+            grep -n -B2 -A10 -E 'error(\[[A-Z0-9]+\])?:|warning:' /tmp/cargo-test.log || true
+          } | head -n 120 | while IFS= read -r line; do
+            line=${line//'%'/'%25'}
+            if [[ "$line" == *warning:* ]]; then
+              echo "::warning::$line"
+            elif [[ "$line" == *error* ]]; then
+              echo "::error::$line"
+            else
+              echo "::notice::$line"
+            fi
+          done
+          exit "$result"
+      - name: Build release
+        run: cargo build --release
