@@ -23,20 +23,18 @@ jobs:
           export CARGO_TERM_COLOR=never
           cargo test --release 2>&1 | tee /tmp/cargo-test.log
           result=${PIPESTATUS[0]}
-          if [ "$result" -ne 0 ]; then
-            {
-              grep -n -B2 -A10 -E 'error(\[[A-Z0-9]+\])?:|warning:' /tmp/cargo-test.log || true
-            } | head -n 100 | while IFS= read -r line; do
-              line=${line//'%'/'%25'}
+          {
+            grep -n -B2 -A10 -E 'error(\[[A-Z0-9]+\])?:|warning:' /tmp/cargo-test.log || true
+          } | head -n 120 | while IFS= read -r line; do
+            line=${line//'%'/'%25'}
+            if [[ "$line" == *warning:* ]]; then
+              echo "::warning::$line"
+            elif [[ "$line" == *error* ]]; then
               echo "::error::$line"
-            done
-            if ! grep -q -E 'error(\[[A-Z0-9]+\])?:|warning:' /tmp/cargo-test.log; then
-              tail -n 80 /tmp/cargo-test.log | while IFS= read -r line; do
-                line=${line//'%'/'%25'}
-                echo "::error::$line"
-              done
+            else
+              echo "::notice::$line"
             fi
-          fi
+          done
           exit "$result"
       - name: Build release
         run: cargo build --release
