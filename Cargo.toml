@@ -1,0 +1,23 @@
+[package]
+name = "nexoraaudio"
+version = "0.1.0"
+edition = "2021"
+description = "Локальный аудиоредактор для Linux (NexoraAudio)"
+publish = false
+
+[lib]
+name = "nexoraaudio"
+path = "src/lib.rs"
+
+[[bin]]
+name = "nexoraaudio"
+path = "src/main.rs"
+
+# Нулевые внешние зависимости: весь код пишется на std, C-часть (miniaudio)
+# собирается build.rs через gcc. Сборка работает офлайн.
+[dependencies]
+
+[profile.release]
+opt-level = 3
+codegen-units = 1
+strip = true
